@@ -11,17 +11,17 @@ type ShiftTotalsReader struct {
 	store *Store
 }
 
+type SaleReader struct {
+	store    *Store
+	products ProductFinder
+}
+
 func NewShiftTotalsReader(store *Store) *ShiftTotalsReader {
 	return &ShiftTotalsReader{store: store}
 }
 
 func (reader *ShiftTotalsReader) FindSalesTotalsByShiftID(ctx context.Context, shiftID shifts.ShiftID) (shifts.SalesTotals, error) {
 	return reader.store.FindSalesTotalsByShiftID(ctx, shiftID)
-}
-
-type SaleReader struct {
-	store    *Store
-	products ProductFinder
 }
 
 func NewSaleReader(store *Store, products ProductFinder) *SaleReader {

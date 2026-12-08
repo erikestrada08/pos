@@ -22,12 +22,12 @@ type SessionSetting struct {
 	LockOnSuspend      bool
 }
 
-func (setting SessionSetting) idleTimeout() time.Duration {
-	return time.Duration(setting.IdleTimeoutMinutes) * time.Minute
-}
-
 type sessionSnapshot struct {
 	user            User
 	permissionCodes []string
 	setting         SessionSetting
+}
+
+func (setting SessionSetting) idleTimeout() time.Duration {
+	return time.Duration(setting.IdleTimeoutMinutes) * time.Minute
 }

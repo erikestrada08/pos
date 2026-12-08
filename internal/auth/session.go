@@ -11,15 +11,15 @@ type Clock interface {
 
 type WallClock struct{}
 
-func (clock WallClock) Now() time.Time {
-	return time.Now().Round(0)
-}
-
 type ActiveSession struct {
 	mutex          sync.Mutex
 	snapshot       *sessionSnapshot
 	lastActivityAt time.Time
 	clock          Clock
+}
+
+func (clock WallClock) Now() time.Time {
+	return time.Now().Round(0)
 }
 
 func NewActiveSession(clock Clock) *ActiveSession {

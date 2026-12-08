@@ -63,6 +63,10 @@ type Store struct {
 	database *sql.DB
 }
 
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
 func NewStore(database *sql.DB) *Store {
 	return &Store{database: database}
 }
@@ -168,10 +172,6 @@ func (store *Store) FindSaleItemsByIDs(ctx context.Context, saleItemIDs []SaleIt
 	}
 	defer rows.Close()
 	return scanSaleItems(rows)
-}
-
-type rowScanner interface {
-	Scan(dest ...any) error
 }
 
 func scanSale(row rowScanner) (Sale, error) {

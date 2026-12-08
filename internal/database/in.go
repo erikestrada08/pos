@@ -7,6 +7,11 @@ const (
 	placeholderSeparator = ", "
 )
 
+const (
+	valueGroupOpening = "("
+	valueGroupClosing = ")"
+)
+
 func Placeholders(count int) string {
 	return strings.TrimSuffix(strings.Repeat(placeholder+placeholderSeparator, count), placeholderSeparator)
 }
@@ -18,11 +23,6 @@ func Arguments[Value any](values []Value) []any {
 	}
 	return arguments
 }
-
-const (
-	valueGroupOpening = "("
-	valueGroupClosing = ")"
-)
 
 func ValueGroups(rowCount int, columnCount int) string {
 	valueGroup := valueGroupOpening + Placeholders(columnCount) + valueGroupClosing

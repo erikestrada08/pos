@@ -20,15 +20,15 @@ type SessionLockNotifier interface {
 
 type RuntimeLockNotifier struct{}
 
-func (notifier RuntimeLockNotifier) NotifySessionLocked(ctx context.Context, reason string) {
-	runtime.EventsEmit(ctx, sessionLockedEvent, reason)
-}
-
 type SuspendWatcher struct {
 	activeSession  *ActiveSession
 	clock          Clock
 	notifier       SessionLockNotifier
 	previousTickAt time.Time
+}
+
+func (notifier RuntimeLockNotifier) NotifySessionLocked(ctx context.Context, reason string) {
+	runtime.EventsEmit(ctx, sessionLockedEvent, reason)
 }
 
 func NewSuspendWatcher(activeSession *ActiveSession, clock Clock, notifier SessionLockNotifier) *SuspendWatcher {

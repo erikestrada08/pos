@@ -20,6 +20,11 @@ type StoreSaleReturnRequest struct {
 	RefundMethod  string                  `json:"refundMethod"`
 }
 
+type mergedReturnItems struct {
+	saleItemIDs          []sales.SaleItemID
+	quantityBySaleItemID map[sales.SaleItemID]int64
+}
+
 func (request StoreSaleReturnRequest) validate() error {
 	if err := request.validateItems(); err != nil {
 		return err
@@ -50,11 +55,6 @@ func (request StoreSaleReturnRequest) validateConditionAndRefund() error {
 		return ErrSaleReturnRefundMethodInvalid
 	}
 	return nil
-}
-
-type mergedReturnItems struct {
-	saleItemIDs          []sales.SaleItemID
-	quantityBySaleItemID map[sales.SaleItemID]int64
 }
 
 func (request StoreSaleReturnRequest) mergedItems() mergedReturnItems {

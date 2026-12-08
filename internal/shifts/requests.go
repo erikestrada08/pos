@@ -13,6 +13,12 @@ type OpenShiftRequest struct {
 	OpeningNote  string     `json:"openingNote"`
 }
 
+type CloseShiftRequest struct {
+	QuantityByDenomination map[int64]int64 `json:"quantityByDenomination"`
+	CoinsCounted           int64           `json:"coinsCounted"`
+	NextFloat              int64           `json:"nextFloat"`
+}
+
 func (request OpenShiftRequest) validate() error {
 	if request.OpeningFloat < 0 {
 		return ErrShiftOpeningFloatInvalid
@@ -22,12 +28,6 @@ func (request OpenShiftRequest) validate() error {
 
 func (request OpenShiftRequest) trimmedNote() string {
 	return strings.TrimSpace(request.OpeningNote)
-}
-
-type CloseShiftRequest struct {
-	QuantityByDenomination map[int64]int64 `json:"quantityByDenomination"`
-	CoinsCounted           int64           `json:"coinsCounted"`
-	NextFloat              int64           `json:"nextFloat"`
 }
 
 func (request CloseShiftRequest) validate() error {

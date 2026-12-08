@@ -2,14 +2,14 @@ package shifts
 
 import "pos/internal/domain"
 
-type RegisterID int64
-
-type ShiftID int64
-
 const (
 	statusOpen   = "open"
 	statusClosed = "closed"
 )
+
+type RegisterID int64
+
+type ShiftID int64
 
 type Register struct {
 	ID   RegisterID

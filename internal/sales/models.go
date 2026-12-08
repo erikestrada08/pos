@@ -8,9 +8,11 @@ import (
 	"pos/internal/shifts"
 )
 
-type SaleID int64
-
-type SaleItemID int64
+var (
+	paymentMethods               = []string{paymentMethodCash, paymentMethodCard, paymentMethodTransfer, paymentMethodMixed}
+	paymentMethodsThatGiveChange = []string{paymentMethodCash, paymentMethodMixed}
+	transferPlatforms            = []string{"Nequi", "Daviplata", "Bancolombia", "Otra"}
+)
 
 const (
 	paymentMethodCash     = "cash"
@@ -21,32 +23,14 @@ const (
 	invoiceNumberLayout   = "FAC-%05d"
 )
 
-var (
-	paymentMethods               = []string{paymentMethodCash, paymentMethodCard, paymentMethodTransfer, paymentMethodMixed}
-	paymentMethodsThatGiveChange = []string{paymentMethodCash, paymentMethodMixed}
-	transferPlatforms            = []string{"Nequi", "Daviplata", "Bancolombia", "Otra"}
-)
+type SaleID int64
+
+type SaleItemID int64
 
 type Payments struct {
 	Cash     int64
 	Card     int64
 	Transfer int64
-}
-
-func (payments Payments) total() int64 {
-	return payments.Cash + payments.Card + payments.Transfer
-}
-
-func (payments Payments) amountByMethod() map[string]int64 {
-	return map[string]int64{
-		paymentMethodCash:     payments.Cash,
-		paymentMethodCard:     payments.Card,
-		paymentMethodTransfer: payments.Transfer,
-	}
-}
-
-func (payments Payments) hasNegativeAmount() bool {
-	return payments.Cash < 0 || payments.Card < 0 || payments.Transfer < 0
 }
 
 type Sale struct {
@@ -80,6 +64,22 @@ type SaleItem struct {
 	Tone          string
 	UnitPrice     int64
 	Quantity      int64
+}
+
+func (payments Payments) total() int64 {
+	return payments.Cash + payments.Card + payments.Transfer
+}
+
+func (payments Payments) amountByMethod() map[string]int64 {
+	return map[string]int64{
+		paymentMethodCash:     payments.Cash,
+		paymentMethodCard:     payments.Card,
+		paymentMethodTransfer: payments.Transfer,
+	}
+}
+
+func (payments Payments) hasNegativeAmount() bool {
+	return payments.Cash < 0 || payments.Card < 0 || payments.Transfer < 0
 }
 
 func FormatInvoiceNumber(sequence int64) string {

@@ -27,6 +27,11 @@ type StoreSaleRequest struct {
 	TransferPlatform string            `json:"transferPlatform"`
 }
 
+type mergedSaleItems struct {
+	productIDs          []catalog.ProductID
+	quantityByProductID map[catalog.ProductID]int64
+}
+
 func (request StoreSaleRequest) validate() error {
 	if err := request.validateItems(); err != nil {
 		return err
@@ -98,11 +103,6 @@ func (request StoreSaleRequest) transferPlatformForMethod() string {
 		return ""
 	}
 	return request.TransferPlatform
-}
-
-type mergedSaleItems struct {
-	productIDs          []catalog.ProductID
-	quantityByProductID map[catalog.ProductID]int64
 }
 
 func (request StoreSaleRequest) mergedItems() mergedSaleItems {

@@ -6,7 +6,11 @@ import (
 	"pos/internal/shifts"
 )
 
-type SaleReturnID int64
+var (
+	returnReasons  = []string{"Producto defectuoso", "Producto vencido", "Error en la venta", "Cliente insatisfecho", "Otro"}
+	itemConditions = []string{itemConditionRestock, itemConditionWaste}
+	refundMethods  = []string{refundMethodCash, refundMethodCard, refundMethodTransfer}
+)
 
 const (
 	itemConditionRestock   = "restock"
@@ -19,11 +23,7 @@ const (
 	invoiceNumberSeparator = "-"
 )
 
-var (
-	returnReasons  = []string{"Producto defectuoso", "Producto vencido", "Error en la venta", "Cliente insatisfecho", "Otro"}
-	itemConditions = []string{itemConditionRestock, itemConditionWaste}
-	refundMethods  = []string{refundMethodCash, refundMethodCard, refundMethodTransfer}
-)
+type SaleReturnID int64
 
 type SaleReturn struct {
 	ID              SaleReturnID
@@ -50,17 +50,17 @@ type SaleReturnItem struct {
 	UnitPrice  int64
 }
 
+type returnableItems struct {
+	soldItemByID                 map[sales.SaleItemID]sales.SaleItem
+	returnedQuantityBySaleItemID map[sales.SaleItemID]int64
+}
+
 func totalOf(items []SaleReturnItem) int64 {
 	total := int64(0)
 	for _, item := range items {
 		total += item.UnitPrice * item.Quantity
 	}
 	return total
-}
-
-type returnableItems struct {
-	soldItemByID                 map[sales.SaleItemID]sales.SaleItem
-	returnedQuantityBySaleItemID map[sales.SaleItemID]int64
 }
 
 func (returnable returnableItems) buildItems(merged mergedReturnItems) ([]SaleReturnItem, error) {

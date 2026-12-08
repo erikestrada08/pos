@@ -9,6 +9,22 @@ type CategoryService struct {
 	store *Store
 }
 
+type ProductService struct {
+	ctx   context.Context
+	store *Store
+}
+
+type ProductSuggestionService struct {
+	ctx   context.Context
+	store *Store
+}
+
+type suggestionRanking struct {
+	isInCartByProductID map[ProductID]bool
+	isRankedByProductID map[ProductID]bool
+	rankedProductIDs    []ProductID
+}
+
 func NewCategoryService(store *Store) *CategoryService {
 	return &CategoryService{store: store}
 }
@@ -25,11 +41,6 @@ func (service *CategoryService) Index() ([]CategoryResource, error) {
 	return toCategoryResources(categories), nil
 }
 
-type ProductService struct {
-	ctx   context.Context
-	store *Store
-}
-
 func NewProductService(store *Store) *ProductService {
 	return &ProductService{store: store}
 }
@@ -44,11 +55,6 @@ func (service *ProductService) Index() ([]ProductResource, error) {
 		return nil, err
 	}
 	return toProductResources(products), nil
-}
-
-type ProductSuggestionService struct {
-	ctx   context.Context
-	store *Store
 }
 
 func NewProductSuggestionService(store *Store) *ProductSuggestionService {
@@ -98,12 +104,6 @@ func groupSuggestedIDsByProductID(suggestions []ProductSuggestion) map[ProductID
 		suggestedIDsByProductID[suggestion.ProductID] = append(suggestedIDsByProductID[suggestion.ProductID], suggestion.SuggestedProductID)
 	}
 	return suggestedIDsByProductID
-}
-
-type suggestionRanking struct {
-	isInCartByProductID map[ProductID]bool
-	isRankedByProductID map[ProductID]bool
-	rankedProductIDs    []ProductID
 }
 
 func newSuggestionRanking(productIDsInCart []ProductID) *suggestionRanking {

@@ -21,6 +21,13 @@ type CashMovementCategoryService struct {
 	store *Store
 }
 
+type CashMovementService struct {
+	ctx         context.Context
+	store       *Store
+	openShifts  OpenShiftFinder
+	actingUsers ActingUserFinder
+}
+
 func NewCashMovementCategoryService(store *Store) *CashMovementCategoryService {
 	return &CashMovementCategoryService{store: store}
 }
@@ -35,13 +42,6 @@ func (service *CashMovementCategoryService) Index() ([]CategoryResource, error) 
 		return nil, err
 	}
 	return toCategoryResources(categories), nil
-}
-
-type CashMovementService struct {
-	ctx         context.Context
-	store       *Store
-	openShifts  OpenShiftFinder
-	actingUsers ActingUserFinder
 }
 
 func NewCashMovementService(store *Store, openShifts OpenShiftFinder, actingUsers ActingUserFinder) *CashMovementService {

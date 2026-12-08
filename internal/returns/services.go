@@ -27,18 +27,26 @@ type ActingUserFinder interface {
 
 type ReturnReasonService struct{}
 
+type InvoiceService struct {
+	ctx   context.Context
+	store *Store
+	sales SaleFinder
+}
+
+type SaleReturnService struct {
+	ctx         context.Context
+	store       *Store
+	sales       SaleFinder
+	openShifts  OpenShiftFinder
+	actingUsers ActingUserFinder
+}
+
 func NewReturnReasonService() *ReturnReasonService {
 	return &ReturnReasonService{}
 }
 
 func (service *ReturnReasonService) Index() []string {
 	return slices.Clone(returnReasons)
-}
-
-type InvoiceService struct {
-	ctx   context.Context
-	store *Store
-	sales SaleFinder
 }
 
 func NewInvoiceService(store *Store, sales SaleFinder) *InvoiceService {
@@ -87,14 +95,6 @@ func saleItemIDsOf(items []sales.SaleItem) []sales.SaleItemID {
 		saleItemIDs = append(saleItemIDs, item.ID)
 	}
 	return saleItemIDs
-}
-
-type SaleReturnService struct {
-	ctx         context.Context
-	store       *Store
-	sales       SaleFinder
-	openShifts  OpenShiftFinder
-	actingUsers ActingUserFinder
 }
 
 func NewSaleReturnService(store *Store, sales SaleFinder, openShifts OpenShiftFinder, actingUsers ActingUserFinder) *SaleReturnService {

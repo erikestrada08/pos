@@ -5,14 +5,14 @@ import (
 	"pos/internal/shifts"
 )
 
-type CategoryID int64
-
-type CashMovementID int64
-
 const (
 	movementTypeIn  = "in"
 	movementTypeOut = "out"
 )
+
+type CategoryID int64
+
+type CashMovementID int64
 
 type Category struct {
 	ID   CategoryID

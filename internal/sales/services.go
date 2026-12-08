@@ -26,6 +26,16 @@ type InvoiceNumberService struct {
 	store *Store
 }
 
+type TransferPlatformService struct{}
+
+type SaleService struct {
+	ctx         context.Context
+	store       *Store
+	products    ProductFinder
+	openShifts  OpenShiftFinder
+	actingUsers ActingUserFinder
+}
+
 func NewInvoiceNumberService(store *Store) *InvoiceNumberService {
 	return &InvoiceNumberService{store: store}
 }
@@ -38,22 +48,12 @@ func (service *InvoiceNumberService) Show() (string, error) {
 	return service.store.FindNextInvoiceNumber(service.ctx)
 }
 
-type TransferPlatformService struct{}
-
 func NewTransferPlatformService() *TransferPlatformService {
 	return &TransferPlatformService{}
 }
 
 func (service *TransferPlatformService) Index() []string {
 	return slices.Clone(transferPlatforms)
-}
-
-type SaleService struct {
-	ctx         context.Context
-	store       *Store
-	products    ProductFinder
-	openShifts  OpenShiftFinder
-	actingUsers ActingUserFinder
 }
 
 func NewSaleService(store *Store, products ProductFinder, openShifts OpenShiftFinder, actingUsers ActingUserFinder) *SaleService {

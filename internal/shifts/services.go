@@ -34,6 +34,26 @@ type TotalsFinders struct {
 	Refunds       RefundTotalsFinder
 }
 
+type RegisterService struct {
+	ctx   context.Context
+	store *Store
+}
+
+type DenominationService struct{}
+
+type ShiftService struct {
+	ctx         context.Context
+	store       *Store
+	totals      TotalsFinders
+	actingUsers ActingUserFinder
+}
+
+type RegisterStatusService struct {
+	ctx    context.Context
+	store  *Store
+	totals TotalsFinders
+}
+
 func (finders TotalsFinders) findActivity(ctx context.Context, shiftID ShiftID) (shiftActivity, error) {
 	salesTotals, err := finders.Sales.FindSalesTotalsByShiftID(ctx, shiftID)
 	if err != nil {
@@ -49,11 +69,6 @@ func (finders TotalsFinders) findCashActivity(ctx context.Context, shiftID Shift
 	}
 	refundTotals, err := finders.Refunds.FindRefundTotalsByShiftID(ctx, shiftID)
 	return shiftActivity{sales: salesTotals, cashMovements: cashMovementTotals, refunds: refundTotals}, err
-}
-
-type RegisterService struct {
-	ctx   context.Context
-	store *Store
 }
 
 func NewRegisterService(store *Store) *RegisterService {
@@ -72,21 +87,12 @@ func (service *RegisterService) Index() ([]RegisterResource, error) {
 	return toRegisterResources(registers), nil
 }
 
-type DenominationService struct{}
-
 func NewDenominationService() *DenominationService {
 	return &DenominationService{}
 }
 
 func (service *DenominationService) Index() []int64 {
 	return slices.Clone(denominations)
-}
-
-type ShiftService struct {
-	ctx         context.Context
-	store       *Store
-	totals      TotalsFinders
-	actingUsers ActingUserFinder
 }
 
 func NewShiftService(store *Store, totals TotalsFinders, actingUsers ActingUserFinder) *ShiftService {
@@ -224,12 +230,6 @@ func withClosing(shift Shift, request CloseShiftRequest, activity shiftActivity,
 	shift.CashDifference = shift.CashCounted - shift.CashExpected
 	shift.NextFloat = request.NextFloat
 	return shift
-}
-
-type RegisterStatusService struct {
-	ctx    context.Context
-	store  *Store
-	totals TotalsFinders
 }
 
 func NewRegisterStatusService(store *Store, totals TotalsFinders) *RegisterStatusService {
