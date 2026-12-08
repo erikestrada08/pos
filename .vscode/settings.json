@@ -1,0 +1,12 @@
+{
+    "sqltools.useNodeRuntime": true,
+    "sqltools.connections": [
+        {
+            "previewLimit": 50,
+            "driver": "SQLite",
+            "name": "pos",
+            "group": "SQLite",
+            "database": "/home/erikestrada/.config/pos/pos.db"
+        }
+    ]
+}

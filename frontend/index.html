@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>POS</title>
+  <link rel="icon" href="data:," />
+  <script>
+    // Aplica el tema antes de montar Vue para evitar un destello claro.
+    (function () {
+      var t = null
+      try { t = localStorage.getItem('pos-theme') } catch (e) {}
+      if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+      if (t === 'dark') document.documentElement.classList.add('dark')
+    })()
+  </script>
+</head>
+<body class="h-screen overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100 antialiased">
+  <div id="app" class="h-full"></div>
+  <script src="./src/main.js" type="module"></script>
+</body>
+</html>

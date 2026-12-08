@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+/* Cifras tabulares para montos */
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(120, 120, 130, 0.25);
+  border-radius: 8px;
+}
+
+/* Botones con cursor de mano (Tailwind v4 usa cursor: default por defecto) */
+button:not(:disabled),
+[role="button"]:not(:disabled) {
+  cursor: pointer;
+}
+
+.anim-slide {
+  animation: pos-slide 0.2s ease-out;
+}
+@keyframes pos-slide {
+  from { transform: translateX(32px); opacity: 0.5; }
+  to { transform: none; opacity: 1; }
+}
+
+.anim-fade {
+  animation: pos-fade 0.14s ease-out;
+}
+@keyframes pos-fade {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
