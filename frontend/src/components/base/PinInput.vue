@@ -1,10 +1,10 @@
 <template>
-  <div class="relative inline-flex gap-3" @click="focus">
+  <div class="relative flex w-full gap-3" @click="focus">
     <span
       v-for="position in boxPositions"
       :key="position"
       :class="[
-        'w-12 h-14 grid place-items-center rounded-lg border text-xl transition',
+        'flex-1 min-w-0 h-14 grid place-items-center rounded-lg border text-xl transition',
         'bg-white dark:bg-zinc-950',
         isActiveBox(position)
           ? 'border-emerald-500 ring-2 ring-emerald-500/30'
