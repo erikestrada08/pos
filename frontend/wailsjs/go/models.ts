@@ -229,6 +229,8 @@ export namespace returns {
 	    transferPlatform: string;
 	    items: InvoiceItemResource[];
 	    total: number;
+	    returnDeadline: string;
+	    isReturnable: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new InvoiceResource(source);
@@ -245,6 +247,8 @@ export namespace returns {
 	        this.transferPlatform = source["transferPlatform"];
 	        this.items = this.convertValues(source["items"], InvoiceItemResource);
 	        this.total = source["total"];
+	        this.returnDeadline = source["returnDeadline"];
+	        this.isReturnable = source["isReturnable"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -277,6 +281,18 @@ export namespace returns {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.invoiceNumber = source["invoiceNumber"];
 	        this.createdAt = source["createdAt"];
+	    }
+	}
+	export class ReturnPolicyResource {
+	    windowDays: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ReturnPolicyResource(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.windowDays = source["windowDays"];
 	    }
 	}
 	export class SaleReturnItemRequest {
@@ -392,7 +408,7 @@ export namespace sales {
 	    items: SaleItemRequest[];
 	    paymentMethod: string;
 	    payments: PaymentsRequest;
-	    changeGiven: number;
+	    cashReceived: number;
 	    paymentReference: string;
 	    transferPlatform: string;
 	
@@ -405,7 +421,7 @@ export namespace sales {
 	        this.items = this.convertValues(source["items"], SaleItemRequest);
 	        this.paymentMethod = source["paymentMethod"];
 	        this.payments = this.convertValues(source["payments"], PaymentsRequest);
-	        this.changeGiven = source["changeGiven"];
+	        this.cashReceived = source["cashReceived"];
 	        this.paymentReference = source["paymentReference"];
 	        this.transferPlatform = source["transferPlatform"];
 	    }

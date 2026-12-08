@@ -20,11 +20,6 @@ type Category struct {
 	Name string
 }
 
-type cashMovementAttribution struct {
-	shiftID shifts.ShiftID
-	userID  domain.UserID
-}
-
 type CashMovement struct {
 	ID        CashMovementID
 	ShiftID   shifts.ShiftID
@@ -33,4 +28,8 @@ type CashMovement struct {
 	Category  Category
 	Amount    int64
 	Note      string
+}
+
+func (cashMovement CashMovement) exceedsCash(expectedCash int64) bool {
+	return cashMovement.Category.Type == movementTypeOut && cashMovement.Amount > expectedCash
 }

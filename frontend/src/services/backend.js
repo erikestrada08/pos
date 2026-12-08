@@ -31,6 +31,7 @@ export const {
   createCashMovement,
   // Sale returns
   listReturnReasons,
+  getReturnPolicy,
   listRecentInvoices,
   findInvoice,
   listSaleReturns,

@@ -5,7 +5,10 @@ import (
 	"strings"
 )
 
-var pinFormat = regexp.MustCompile(`^[0-9]{4}$`)
+var (
+	pinFormat      = regexp.MustCompile(`^[0-9]{4}$`)
+	documentFormat = regexp.MustCompile(`^[0-9]{5,15}$`)
+)
 
 type StoreSessionRequest struct {
 	DocumentNumber string `json:"documentNumber"`
@@ -15,6 +18,9 @@ type StoreSessionRequest struct {
 func (request StoreSessionRequest) validate() error {
 	if request.trimmedDocumentNumber() == "" {
 		return ErrDocumentRequired
+	}
+	if !documentFormat.MatchString(request.trimmedDocumentNumber()) {
+		return ErrDocumentInvalidFormat
 	}
 	if !pinFormat.MatchString(request.Pin) {
 		return ErrPinInvalidFormat

@@ -27,6 +27,10 @@ var (
 		Code:    "SALE_PAYMENT_INVALID",
 		Message: "Los montos del pago no son válidos para el medio elegido",
 	}
+	ErrSalePaymentReferenceTooLong = domain.DomainError{
+		Code:    "SALE_PAYMENT_REFERENCE_TOO_LONG",
+		Message: "La referencia de pago es demasiado larga",
+	}
 	ErrSalePaymentsMismatch = domain.DomainError{
 		Code:    "SALE_PAYMENTS_MISMATCH",
 		Message: "Los pagos no cuadran con el total",

@@ -92,7 +92,8 @@ func toShiftResource(shift Shift, activity shiftActivity) ShiftResource {
 	}
 }
 
-func toClosingAuditResource(shift Shift, activity shiftActivity) ClosingAuditResource {
+func toClosingAuditResource(shift Shift) ClosingAuditResource {
+	activity := shift.closingActivity
 	return ClosingAuditResource{
 		ShiftID:        shift.ID,
 		RegisterName:   shift.RegisterName,

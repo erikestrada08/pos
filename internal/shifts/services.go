@@ -2,8 +2,10 @@ package shifts
 
 import (
 	"context"
+	"database/sql"
 	"slices"
 
+	"pos/internal/database"
 	"pos/internal/domain"
 )
 
@@ -13,19 +15,19 @@ const (
 )
 
 type SalesTotalsFinder interface {
-	FindSalesTotalsByShiftID(ctx context.Context, shiftID ShiftID) (SalesTotals, error)
+	FindSalesTotalsByShiftID(ctx context.Context, querier database.Querier, shiftID ShiftID) (SalesTotals, error)
 }
 
 type CashMovementTotalsFinder interface {
-	FindCashMovementTotalsByShiftID(ctx context.Context, shiftID ShiftID) (CashMovementTotals, error)
+	FindCashMovementTotalsByShiftID(ctx context.Context, querier database.Querier, shiftID ShiftID) (CashMovementTotals, error)
 }
 
 type RefundTotalsFinder interface {
-	FindRefundTotalsByShiftID(ctx context.Context, shiftID ShiftID) (RefundTotals, error)
+	FindRefundTotalsByShiftID(ctx context.Context, querier database.Querier, shiftID ShiftID) (RefundTotals, error)
 }
 
 type ActingUserFinder interface {
-	FindActingUserID(ctx context.Context) (domain.UserID, error)
+	FindActingUserWith(ctx context.Context, permission domain.PermissionCode) (domain.UserID, error)
 }
 
 type TotalsFinders struct {
@@ -54,20 +56,20 @@ type RegisterStatusService struct {
 	totals TotalsFinders
 }
 
-func (finders TotalsFinders) findActivity(ctx context.Context, shiftID ShiftID) (shiftActivity, error) {
-	salesTotals, err := finders.Sales.FindSalesTotalsByShiftID(ctx, shiftID)
+func (finders TotalsFinders) findActivity(ctx context.Context, querier database.Querier, shiftID ShiftID) (shiftActivity, error) {
+	salesTotals, err := finders.Sales.FindSalesTotalsByShiftID(ctx, querier, shiftID)
 	if err != nil {
 		return shiftActivity{}, err
 	}
-	return finders.findCashActivity(ctx, shiftID, salesTotals)
+	return finders.findCashActivity(ctx, querier, shiftID, salesTotals)
 }
 
-func (finders TotalsFinders) findCashActivity(ctx context.Context, shiftID ShiftID, salesTotals SalesTotals) (shiftActivity, error) {
-	cashMovementTotals, err := finders.CashMovements.FindCashMovementTotalsByShiftID(ctx, shiftID)
+func (finders TotalsFinders) findCashActivity(ctx context.Context, querier database.Querier, shiftID ShiftID, salesTotals SalesTotals) (shiftActivity, error) {
+	cashMovementTotals, err := finders.CashMovements.FindCashMovementTotalsByShiftID(ctx, querier, shiftID)
 	if err != nil {
 		return shiftActivity{}, err
 	}
-	refundTotals, err := finders.Refunds.FindRefundTotalsByShiftID(ctx, shiftID)
+	refundTotals, err := finders.Refunds.FindRefundTotalsByShiftID(ctx, querier, shiftID)
 	return shiftActivity{sales: salesTotals, cashMovements: cashMovementTotals, refunds: refundTotals}, err
 }
 
@@ -116,7 +118,7 @@ func (service *ShiftService) Store(request OpenShiftRequest) (ShiftResource, err
 }
 
 func (service *ShiftService) findShiftOpener(ctx context.Context, request OpenShiftRequest) (domain.UserID, error) {
-	actingUserID, err := service.actingUsers.FindActingUserID(ctx)
+	actingUserID, err := service.actingUsers.FindActingUserWith(ctx, domain.PermissionShiftOpen)
 	if err != nil {
 		return 0, err
 	}
@@ -182,54 +184,67 @@ func (service *ShiftService) Update(request CloseShiftRequest) (ClosingAuditReso
 	if err != nil {
 		return ClosingAuditResource{}, err
 	}
-	closedShift, activity, err := service.closeOpenShift(service.ctx, request, actingUserID)
+	closedShift, err := service.closeOpenShift(service.ctx, request, actingUserID)
 	if err != nil {
 		return ClosingAuditResource{}, err
 	}
-	return toClosingAuditResource(closedShift, activity), nil
+	return toClosingAuditResource(closedShift), nil
 }
 
 func (service *ShiftService) findShiftCloser(ctx context.Context, request CloseShiftRequest) (domain.UserID, error) {
-	actingUserID, err := service.actingUsers.FindActingUserID(ctx)
+	actingUserID, err := service.actingUsers.FindActingUserWith(ctx, domain.PermissionShiftClose)
 	if err != nil {
 		return 0, err
 	}
 	return actingUserID, request.validate()
 }
 
-func (service *ShiftService) closeOpenShift(ctx context.Context, request CloseShiftRequest, actingUserID domain.UserID) (Shift, shiftActivity, error) {
-	shiftToClose, err := service.findShiftToClose(ctx)
-	if err != nil {
-		return Shift{}, shiftActivity{}, err
-	}
-	activity, err := service.totals.findActivity(ctx, shiftToClose.ID)
-	if err != nil {
-		return Shift{}, shiftActivity{}, err
-	}
-	closedShift := withClosing(shiftToClose, request, activity, actingUserID)
-	return closedShift, activity, service.store.CloseShift(ctx, closedShift, request.cashCountLines())
-}
-
-func (service *ShiftService) findShiftToClose(ctx context.Context) (Shift, error) {
-	openShift, err := service.store.FindOpenShift(ctx)
+func (service *ShiftService) closeOpenShift(ctx context.Context, request CloseShiftRequest, actingUserID domain.UserID) (Shift, error) {
+	transaction, err := service.store.Begin(ctx)
 	if err != nil {
 		return Shift{}, err
 	}
-	if openShift == nil {
-		return Shift{}, ErrShiftAlreadyClosed
+	defer transaction.Rollback()
+	closedShift, err := service.closeWithin(ctx, transaction, request, actingUserID)
+	if err != nil {
+		return Shift{}, err
 	}
-	return *openShift, nil
+	return closedShift, transaction.Commit()
 }
 
-func withClosing(shift Shift, request CloseShiftRequest, activity shiftActivity, actingUserID domain.UserID) Shift {
-	shift.ClosedAt = domain.CurrentTimestamp()
-	shift.ClosedByUserID = actingUserID
+func (service *ShiftService) closeWithin(ctx context.Context, transaction *sql.Tx, request CloseShiftRequest, actingUserID domain.UserID) (Shift, error) {
+	shiftToClose, err := service.store.MarkOpenShiftClosed(ctx, transaction, actingUserID, domain.CurrentTimestamp())
+	if err != nil {
+		return Shift{}, err
+	}
+	activity, err := service.totals.findActivity(ctx, transaction, shiftToClose.ID)
+	if err != nil {
+		return Shift{}, err
+	}
+	return service.saveClosingAudit(ctx, transaction, shiftToClose, request, activity)
+}
+
+func (service *ShiftService) saveClosingAudit(ctx context.Context, transaction *sql.Tx, shift Shift, request CloseShiftRequest, activity shiftActivity) (Shift, error) {
+	closedShift, err := withClosingAudit(shift, request, activity)
+	if err != nil {
+		return Shift{}, err
+	}
+	return closedShift, service.store.SaveClosingAudit(ctx, transaction, closedShift, request.cashCountLines())
+}
+
+func withClosingAudit(shift Shift, request CloseShiftRequest, activity shiftActivity) (Shift, error) {
+	cashCounted, err := request.cashCounted()
+	if err != nil {
+		return Shift{}, err
+	}
+	cashExpected, err := activity.expectedCash(shift.OpeningFloat)
 	shift.CoinsCounted = request.CoinsCounted
-	shift.CashCounted = request.cashCounted()
-	shift.CashExpected = activity.expectedCash(shift.OpeningFloat)
-	shift.CashDifference = shift.CashCounted - shift.CashExpected
+	shift.CashCounted = cashCounted
+	shift.CashExpected = cashExpected
+	shift.CashDifference = cashCounted - cashExpected
 	shift.NextFloat = request.NextFloat
-	return shift
+	shift.closingActivity = activity
+	return shift, err
 }
 
 func NewRegisterStatusService(store *Store, totals TotalsFinders) *RegisterStatusService {
@@ -253,7 +268,7 @@ func (service *RegisterStatusService) findOpenShiftResource(ctx context.Context)
 	if err != nil || openShift == nil {
 		return nil, err
 	}
-	activity, err := service.totals.findActivity(ctx, openShift.ID)
+	activity, err := service.totals.findActivity(ctx, service.store.Querier(), openShift.ID)
 	shiftResource := toShiftResource(*openShift, activity)
 	return &shiftResource, err
 }
@@ -273,9 +288,8 @@ func (service *RegisterStatusService) withLastClosing(ctx context.Context, statu
 	if err != nil || lastClosedShift == nil {
 		return status, err
 	}
-	activity, err := service.totals.findActivity(ctx, lastClosedShift.ID)
-	lastClosing := toClosingAuditResource(*lastClosedShift, activity)
+	lastClosing := toClosingAuditResource(*lastClosedShift)
 	status.LastClosing = &lastClosing
 	status.SuggestedOpeningFloat = lastClosedShift.NextFloat
-	return status, err
+	return status, nil
 }

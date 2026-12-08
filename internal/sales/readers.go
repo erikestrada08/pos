@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"pos/internal/catalog"
+	"pos/internal/database"
 	"pos/internal/shifts"
 )
 
@@ -20,8 +21,8 @@ func NewShiftTotalsReader(store *Store) *ShiftTotalsReader {
 	return &ShiftTotalsReader{store: store}
 }
 
-func (reader *ShiftTotalsReader) FindSalesTotalsByShiftID(ctx context.Context, shiftID shifts.ShiftID) (shifts.SalesTotals, error) {
-	return reader.store.FindSalesTotalsByShiftID(ctx, shiftID)
+func (reader *ShiftTotalsReader) FindSalesTotalsByShiftID(ctx context.Context, querier database.Querier, shiftID shifts.ShiftID) (shifts.SalesTotals, error) {
+	return reader.store.FindSalesTotalsByShiftID(ctx, querier, shiftID)
 }
 
 func NewSaleReader(store *Store, products ProductFinder) *SaleReader {
@@ -74,14 +75,6 @@ func (reader *SaleReader) FindItemsByIDs(ctx context.Context, saleItemIDs []Sale
 	return reader.store.FindSaleItemsByIDs(ctx, saleItemIDs)
 }
 
-func (reader *SaleReader) FindInvoiceNumbersBySaleItemIDs(ctx context.Context, saleItemIDs []SaleItemID) (map[SaleItemID]string, error) {
-	items, err := reader.store.FindSaleItemsByIDs(ctx, saleItemIDs)
-	if err != nil {
-		return nil, err
-	}
-	invoiceNumberBySaleItemID := map[SaleItemID]string{}
-	for _, item := range items {
-		invoiceNumberBySaleItemID[item.ID] = item.InvoiceNumber
-	}
-	return invoiceNumberBySaleItemID, nil
+func (reader *SaleReader) FindInvoiceNumbersBySaleIDs(ctx context.Context, saleIDs []SaleID) (map[SaleID]string, error) {
+	return reader.store.FindInvoiceNumbersBySaleIDs(ctx, saleIDs)
 }

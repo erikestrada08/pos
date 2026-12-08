@@ -13,13 +13,21 @@
       <AppIcon name="alert" size="w-4 h-4 text-amber-500" />
       Se descontará del efectivo esperado en el cierre.
     </p>
+    <p v-if="details.refundMethod === 'exchange' && totalToRefund" class="mt-3 text-xs text-zinc-500 flex gap-2">
+      <AppIcon name="alert" size="w-4 h-4 text-zinc-400" />
+      Se entrega otra unidad del mismo producto; no hay devolución de dinero.
+    </p>
+    <p v-if="!isInvoiceReturnable" class="mt-3 text-xs text-rose-600 dark:text-rose-400 flex gap-2">
+      <AppIcon name="alert" size="w-4 h-4" />
+      Esta factura superó el plazo de devolución
+    </p>
     <div class="flex-1 min-h-4"></div>
     <BaseButton
       variant="primary"
       size="lg"
       block
       class="mt-4"
-      :disabled="!totalToRefund || submitting"
+      :disabled="!isInvoiceReturnable || !totalToRefund || submitting"
       @click="submit"
     >
       Confirmar devolución
@@ -43,7 +51,7 @@ export default {
     return { submitting: false }
   },
   computed: {
-    ...mapState(useReturnsStore, ['selectedUnits', 'totalToRefund', 'details']),
+    ...mapState(useReturnsStore, ['selectedUnits', 'totalToRefund', 'details', 'isInvoiceReturnable']),
   },
   methods: {
     ...mapActions(useReturnsStore, ['confirm']),

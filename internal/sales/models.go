@@ -58,6 +58,7 @@ type SaleItem struct {
 	ID            SaleItemID
 	SaleID        SaleID
 	InvoiceNumber string
+	SaleCreatedAt string
 	ProductID     catalog.ProductID
 	ProductName   string
 	Icon          string
@@ -82,14 +83,37 @@ func (payments Payments) hasNegativeAmount() bool {
 	return payments.Cash < 0 || payments.Card < 0 || payments.Transfer < 0
 }
 
+func (payments Payments) isWithinLimits() bool {
+	return domain.IsValidMoneyAmount(payments.Cash) && domain.IsValidMoneyAmount(payments.Card) &&
+		domain.IsValidMoneyAmount(payments.Transfer)
+}
+
 func FormatInvoiceNumber(sequence int64) string {
 	return fmt.Sprintf(invoiceNumberLayout, sequence)
 }
 
-func totalOf(items []SaleItem) int64 {
+func totalOf(items []SaleItem) (int64, error) {
 	total := int64(0)
 	for _, item := range items {
-		total += item.UnitPrice * item.Quantity
+		var err error
+		if total, err = addSubtotalOf(item, total); err != nil {
+			return 0, err
+		}
 	}
-	return total
+	return ensureTotalIsWithinLimits(total)
+}
+
+func addSubtotalOf(item SaleItem, total int64) (int64, error) {
+	subtotal, err := domain.MultiplyMoney(item.UnitPrice, item.Quantity)
+	if err != nil {
+		return 0, err
+	}
+	return domain.AddMoney(total, subtotal)
+}
+
+func ensureTotalIsWithinLimits(total int64) (int64, error) {
+	if !domain.IsValidMoneyAmount(total) {
+		return 0, domain.ErrAmountOutOfRange
+	}
+	return total, nil
 }

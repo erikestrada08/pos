@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"pos/internal/database"
+	"pos/internal/domain"
 )
 
 const (
@@ -39,7 +40,11 @@ const (
 
 	selectLastClosedShift = selectShiftColumns + `,
 			shift.closed_at, shift.coins_counted, shift.cash_counted, shift.cash_expected,
-			shift.cash_difference, shift.next_float, COALESCE(shift.closed_by_user_id, 0)` + fromShiftWithRegisterAndOpener + `
+			shift.cash_difference, shift.next_float, COALESCE(shift.closed_by_user_id, 0),
+			COALESCE(shift.sales_tickets, 0), COALESCE(shift.sales_total, 0), COALESCE(shift.cash_sales, 0),
+			COALESCE(shift.card_sales, 0), COALESCE(shift.transfer_sales, 0), COALESCE(shift.cash_in, 0),
+			COALESCE(shift.cash_out, 0), COALESCE(shift.cash_refunds, 0), COALESCE(shift.card_refunds, 0),
+			COALESCE(shift.transfer_refunds, 0)` + fromShiftWithRegisterAndOpener + `
 		ORDER BY shift.closed_at DESC, shift.id DESC
 		LIMIT 1`
 
@@ -47,15 +52,22 @@ const (
 		SELECT COALESCE(MAX(id), 0)
 		FROM shift`
 
-	insertOpenShift = `
+	insertOpenShiftWhenNoneIsOpen = `
 		INSERT INTO shift (register_id, opened_by_user_id, status, opened_at, opening_float, sales_goal, opening_note)
-		VALUES (?, ?, ?, ?, ?, ?, NULLIF(?, ''))`
+		SELECT ?, ?, ?, ?, ?, ?, NULLIF(?, '')
+		WHERE NOT EXISTS (SELECT 1 FROM shift WHERE status = ?)`
 
 	updateShiftAsClosed = `
 		UPDATE shift
-		SET status = ?, closed_at = ?, coins_counted = ?, cash_counted = ?, cash_expected = ?,
-			cash_difference = ?, next_float = ?, closed_by_user_id = ?, updated_at = ?
+		SET status = ?, closed_at = ?, closed_by_user_id = ?, updated_at = ?
 		WHERE id = ? AND status = ?`
+
+	updateShiftClosingAudit = `
+		UPDATE shift
+		SET coins_counted = ?, cash_counted = ?, cash_expected = ?, cash_difference = ?, next_float = ?,
+			sales_tickets = ?, sales_total = ?, cash_sales = ?, card_sales = ?, transfer_sales = ?,
+			cash_in = ?, cash_out = ?, cash_refunds = ?, card_refunds = ?, transfer_refunds = ?
+		WHERE id = ?`
 
 	insertCashCountLines = `
 		INSERT INTO shift_cash_count (shift_id, denomination, quantity)
@@ -68,6 +80,15 @@ type Store struct {
 
 func NewStore(database *sql.DB) *Store {
 	return &Store{database: database}
+}
+
+func (store *Store) Querier() database.Querier {
+	return store.database
+}
+
+func (store *Store) Begin(ctx context.Context) (*sql.Tx, error) {
+	transaction, err := store.database.BeginTx(ctx, nil)
+	return transaction, wrapError("begin transaction", err)
 }
 
 func (store *Store) FindActiveRegisters(ctx context.Context) ([]Register, error) {
@@ -89,8 +110,12 @@ func (store *Store) ExistsActiveRegisterByID(ctx context.Context, registerID Reg
 }
 
 func (store *Store) FindOpenShift(ctx context.Context) (*Shift, error) {
+	return store.FindOpenShiftWith(ctx, store.database)
+}
+
+func (store *Store) FindOpenShiftWith(ctx context.Context, querier database.Querier) (*Shift, error) {
 	var shift Shift
-	err := store.database.QueryRowContext(ctx, selectOpenShift, statusOpen).Scan(shiftDestinations(&shift)...)
+	err := querier.QueryRowContext(ctx, selectOpenShift, statusOpen).Scan(shiftDestinations(&shift)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -113,36 +138,49 @@ func (store *Store) FindLastShiftID(ctx context.Context) (ShiftID, error) {
 }
 
 func (store *Store) InsertOpenShift(ctx context.Context, shift Shift) error {
-	_, err := store.database.ExecContext(ctx, insertOpenShift,
-		shift.RegisterID, shift.OpenedBy.ID, statusOpen, shift.OpenedAt, shift.OpeningFloat, shift.SalesGoal, shift.OpeningNote)
-	return wrapError("insert open shift", err)
-}
-
-func (store *Store) CloseShift(ctx context.Context, shift Shift, cashCountLines []CashCountLine) error {
-	transaction, err := store.database.BeginTx(ctx, nil)
+	result, err := store.database.ExecContext(ctx, insertOpenShiftWhenNoneIsOpen,
+		shift.RegisterID, shift.OpenedBy.ID, statusOpen, shift.OpenedAt, shift.OpeningFloat, shift.SalesGoal, shift.OpeningNote, statusOpen)
 	if err != nil {
-		return fmt.Errorf("begin close shift: %w", err)
+		return fmt.Errorf("insert open shift: %w", err)
 	}
-	defer transaction.Rollback()
-	if err := closeShiftWithin(ctx, transaction, shift, cashCountLines); err != nil {
-		return err
-	}
-	return wrapError("commit close shift", transaction.Commit())
+	return ensureOneShiftWasOpened(result)
 }
 
-func closeShiftWithin(ctx context.Context, transaction *sql.Tx, shift Shift, cashCountLines []CashCountLine) error {
-	if err := markShiftAsClosed(ctx, transaction, shift); err != nil {
-		return err
+func ensureOneShiftWasOpened(result sql.Result) error {
+	openedShifts, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count opened shifts: %w", err)
 	}
-	query := fmt.Sprintf(insertCashCountLines, database.ValueGroups(len(cashCountLines), cashCountColumnCount))
-	_, err := transaction.ExecContext(ctx, query, cashCountArguments(shift.ID, cashCountLines)...)
-	return wrapError("insert cash count", err)
+	if openedShifts == 0 {
+		return ErrShiftAlreadyOpen
+	}
+	return nil
+}
+
+func (store *Store) MarkOpenShiftClosed(ctx context.Context, transaction *sql.Tx, closedByUserID domain.UserID, closedAt string) (Shift, error) {
+	shiftToClose, err := store.findShiftToClose(ctx, transaction)
+	if err != nil {
+		return Shift{}, err
+	}
+	shiftToClose.ClosedAt = closedAt
+	shiftToClose.ClosedByUserID = closedByUserID
+	return shiftToClose, markShiftAsClosed(ctx, transaction, shiftToClose)
+}
+
+func (store *Store) findShiftToClose(ctx context.Context, querier database.Querier) (Shift, error) {
+	openShift, err := store.FindOpenShiftWith(ctx, querier)
+	if err != nil {
+		return Shift{}, err
+	}
+	if openShift == nil {
+		return Shift{}, ErrShiftAlreadyClosed
+	}
+	return *openShift, nil
 }
 
 func markShiftAsClosed(ctx context.Context, transaction *sql.Tx, shift Shift) error {
 	result, err := transaction.ExecContext(ctx, updateShiftAsClosed,
-		statusClosed, shift.ClosedAt, shift.CoinsCounted, shift.CashCounted, shift.CashExpected,
-		shift.CashDifference, shift.NextFloat, shift.ClosedByUserID, shift.ClosedAt, shift.ID, statusOpen)
+		statusClosed, shift.ClosedAt, shift.ClosedByUserID, shift.ClosedAt, shift.ID, statusOpen)
 	if err != nil {
 		return fmt.Errorf("update shift as closed: %w", err)
 	}
@@ -158,6 +196,25 @@ func ensureOneShiftWasClosed(result sql.Result) error {
 		return ErrShiftAlreadyClosed
 	}
 	return nil
+}
+
+func (store *Store) SaveClosingAudit(ctx context.Context, transaction *sql.Tx, shift Shift, cashCountLines []CashCountLine) error {
+	if _, err := transaction.ExecContext(ctx, updateShiftClosingAudit, closingAuditArguments(shift)...); err != nil {
+		return fmt.Errorf("save closing audit: %w", err)
+	}
+	query := fmt.Sprintf(insertCashCountLines, database.ValueGroups(len(cashCountLines), cashCountColumnCount))
+	_, err := transaction.ExecContext(ctx, query, cashCountArguments(shift.ID, cashCountLines)...)
+	return wrapError("insert cash count", err)
+}
+
+func closingAuditArguments(shift Shift) []any {
+	activity := shift.closingActivity
+	return []any{
+		shift.CoinsCounted, shift.CashCounted, shift.CashExpected, shift.CashDifference, shift.NextFloat,
+		activity.sales.Tickets, activity.sales.Sales, activity.sales.Cash, activity.sales.Card, activity.sales.Transfer,
+		activity.cashMovements.In, activity.cashMovements.Out, activity.refunds.Cash, activity.refunds.Card, activity.refunds.Transfer,
+		shift.ID,
+	}
 }
 
 func cashCountArguments(shiftID ShiftID, cashCountLines []CashCountLine) []any {
@@ -176,9 +233,12 @@ func shiftDestinations(shift *Shift) []any {
 }
 
 func closedShiftDestinations(shift *Shift) []any {
+	activity := &shift.closingActivity
 	return append(shiftDestinations(shift),
 		&shift.ClosedAt, &shift.CoinsCounted, &shift.CashCounted, &shift.CashExpected, &shift.CashDifference, &shift.NextFloat,
-		&shift.ClosedByUserID)
+		&shift.ClosedByUserID,
+		&activity.sales.Tickets, &activity.sales.Sales, &activity.sales.Cash, &activity.sales.Card, &activity.sales.Transfer,
+		&activity.cashMovements.In, &activity.cashMovements.Out, &activity.refunds.Cash, &activity.refunds.Card, &activity.refunds.Transfer)
 }
 
 func scanRegisters(rows *sql.Rows) ([]Register, error) {

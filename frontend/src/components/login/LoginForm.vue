@@ -2,13 +2,16 @@
   <form class="space-y-4" novalidate @submit.prevent="submit">
     <label class="block">
       <span :class="label">Cédula</span>
-      <BaseInput
+      <MaskedInput
         ref="documentNumber"
         v-model="documentNumber"
         icon="idCard"
         size="lg"
         inputmode="numeric"
         placeholder="Número de cédula"
+        :visible-tail-length="4"
+        :allowed-character="digitPattern"
+        reveal-label="Mantén presionado para ver la cédula"
         :disabled="submitting"
         class="mt-1"
       />
@@ -35,16 +38,17 @@ import { useSessionStore } from '../../stores/session'
 import { LABEL } from '../../utils/styles'
 import AppIcon from '../base/AppIcon.vue'
 import BaseButton from '../base/BaseButton.vue'
-import BaseInput from '../base/BaseInput.vue'
+import MaskedInput from '../base/MaskedInput.vue'
 import PinInput from '../base/PinInput.vue'
 
 /**
  * Cédula + PIN. Enter (o completar el PIN) envía; un fallo muestra el error en línea y limpia el PIN.
  * La última cédula que entró se precarga como sugerencia y el foco va directo al PIN.
+ * La cédula se ve enmascarada salvo los últimos 4 dígitos; el ojo la muestra mientras se presiona.
  */
 export default {
   name: 'LoginForm',
-  components: { AppIcon, BaseButton, BaseInput, PinInput },
+  components: { AppIcon, BaseButton, MaskedInput, PinInput },
   emits: [],
   data() {
     return {
@@ -53,6 +57,7 @@ export default {
       errorMessage: '',
       submitting: false,
       label: LABEL,
+      digitPattern: /[0-9]/,
     }
   },
   computed: {

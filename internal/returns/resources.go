@@ -1,9 +1,15 @@
 package returns
 
 import (
+	"time"
+
 	"pos/internal/catalog"
 	"pos/internal/sales"
 )
+
+type ReturnPolicyResource struct {
+	WindowDays int `json:"windowDays"`
+}
 
 type RecentInvoiceResource struct {
 	InvoiceNumber string `json:"invoiceNumber"`
@@ -31,6 +37,8 @@ type InvoiceResource struct {
 	TransferPlatform string                `json:"transferPlatform"`
 	Items            []InvoiceItemResource `json:"items"`
 	Total            int64                 `json:"total"`
+	ReturnDeadline   string                `json:"returnDeadline"`
+	IsReturnable     bool                  `json:"isReturnable"`
 }
 
 type SaleReturnResource struct {
@@ -51,7 +59,7 @@ func toRecentInvoiceResources(recentSales []sales.Sale) []RecentInvoiceResource 
 	return resources
 }
 
-func toInvoiceResource(sale sales.Sale, returnedQuantityBySaleItemID map[sales.SaleItemID]int64) InvoiceResource {
+func toInvoiceResource(sale sales.Sale, returnedQuantityBySaleItemID map[sales.SaleItemID]int64, returnDeadline time.Time) InvoiceResource {
 	return InvoiceResource{
 		ID:               sale.ID,
 		InvoiceNumber:    sale.InvoiceNumber,
@@ -62,6 +70,8 @@ func toInvoiceResource(sale sales.Sale, returnedQuantityBySaleItemID map[sales.S
 		TransferPlatform: sale.TransferPlatform,
 		Items:            toInvoiceItemResources(sale.Items, returnedQuantityBySaleItemID),
 		Total:            sale.Total,
+		ReturnDeadline:   returnDeadline.UTC().Format(timestampLayout),
+		IsReturnable:     !time.Now().After(returnDeadline),
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"time"
 )
 
+const maxSessionDuration = 12 * time.Hour
+
 type Clock interface {
 	Now() time.Time
 }
@@ -14,6 +16,7 @@ type WallClock struct{}
 type ActiveSession struct {
 	mutex          sync.Mutex
 	snapshot       *sessionSnapshot
+	startedAt      time.Time
 	lastActivityAt time.Time
 	clock          Clock
 }
@@ -30,7 +33,8 @@ func (session *ActiveSession) start(snapshot sessionSnapshot) {
 	session.mutex.Lock()
 	defer session.mutex.Unlock()
 	session.snapshot = &snapshot
-	session.lastActivityAt = session.clock.Now()
+	session.startedAt = session.clock.Now()
+	session.lastActivityAt = session.startedAt
 }
 
 func (session *ActiveSession) current() (sessionSnapshot, error) {
@@ -51,7 +55,8 @@ func (session *ActiveSession) currentWhileLocked() (sessionSnapshot, error) {
 }
 
 func (session *ActiveSession) isExpired(now time.Time) bool {
-	return now.Sub(session.lastActivityAt) >= session.snapshot.setting.idleTimeout()
+	isIdleTooLong := now.Sub(session.lastActivityAt) >= session.snapshot.setting.idleTimeout()
+	return isIdleTooLong || now.Sub(session.startedAt) >= maxSessionDuration
 }
 
 func (session *ActiveSession) touch() (sessionSnapshot, error) {

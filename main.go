@@ -4,17 +4,20 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"pos/internal/auth"
 	"pos/internal/cashmovements"
 	"pos/internal/catalog"
 	"pos/internal/database"
+	"pos/internal/domain"
 	"pos/internal/returns"
 	"pos/internal/sales"
 	"pos/internal/shifts"
@@ -52,12 +55,25 @@ type moduleReaders struct {
 	openShifts    *shifts.OpenShiftReader
 	sales         *sales.SaleReader
 	shiftTotals   shifts.TotalsFinders
+	expectedCash  *shifts.ExpectedCashReader
+}
+
+type errorLogger interface {
+	LogError(ctx context.Context, message string)
+}
+
+type wailsErrorLogger struct{}
+
+type backendErrorFormatter struct {
+	ctx    context.Context
+	logger errorLogger
 }
 
 type boundServices struct {
 	contextAware   []contextAwareService
 	stateless      []interface{}
 	suspendWatcher *auth.SuspendWatcher
+	errorFormatter *backendErrorFormatter
 }
 
 func main() {
@@ -117,24 +133,30 @@ func newModuleStores(sqliteDatabase *sql.DB) moduleStores {
 func newModuleReaders(stores moduleStores) moduleReaders {
 	products := catalog.NewProductReader(stores.catalog)
 	activeSession := auth.NewActiveSession(auth.WallClock{})
+	shiftTotals := newShiftTotals(stores)
 	return moduleReaders{
 		activeSession: activeSession,
 		actingUsers:   auth.NewActingUserReader(activeSession),
 		products:      products,
 		openShifts:    shifts.NewOpenShiftReader(stores.shifts),
 		sales:         sales.NewSaleReader(stores.sales, products),
-		shiftTotals: shifts.TotalsFinders{
-			Sales:         sales.NewShiftTotalsReader(stores.sales),
-			CashMovements: cashmovements.NewShiftTotalsReader(stores.cashMovements),
-			Refunds:       returns.NewShiftTotalsReader(stores.returns),
-		},
+		shiftTotals:   shiftTotals,
+		expectedCash:  shifts.NewExpectedCashReader(stores.shifts, shiftTotals),
+	}
+}
+
+func newShiftTotals(stores moduleStores) shifts.TotalsFinders {
+	return shifts.TotalsFinders{
+		Sales:         sales.NewShiftTotalsReader(stores.sales),
+		CashMovements: cashmovements.NewShiftTotalsReader(stores.cashMovements),
+		Refunds:       returns.NewShiftTotalsReader(stores.returns),
 	}
 }
 
 func buildServices(stores moduleStores, readers moduleReaders) boundServices {
 	return boundServices{
 		contextAware: []contextAwareService{
-			auth.NewSessionService(stores.auth, readers.activeSession),
+			auth.NewSessionService(stores.auth, readers.activeSession, auth.NewLoginThrottle(auth.WallClock{})),
 			catalog.NewCategoryService(stores.catalog),
 			catalog.NewProductService(stores.catalog),
 			catalog.NewProductSuggestionService(stores.catalog),
@@ -144,16 +166,18 @@ func buildServices(stores moduleStores, readers moduleReaders) boundServices {
 			sales.NewInvoiceNumberService(stores.sales),
 			sales.NewSaleService(stores.sales, readers.products, readers.openShifts, readers.actingUsers),
 			cashmovements.NewCashMovementCategoryService(stores.cashMovements),
-			cashmovements.NewCashMovementService(stores.cashMovements, readers.openShifts, readers.actingUsers),
+			cashmovements.NewCashMovementService(stores.cashMovements, readers.openShifts, readers.expectedCash, readers.actingUsers),
 			returns.NewInvoiceService(stores.returns, readers.sales),
-			returns.NewSaleReturnService(stores.returns, readers.sales, readers.openShifts, readers.actingUsers),
+			returns.NewSaleReturnService(stores.returns, readers.sales, readers.openShifts, readers.expectedCash, readers.actingUsers),
 		},
 		stateless: []interface{}{
 			shifts.NewDenominationService(),
 			sales.NewTransferPlatformService(),
 			returns.NewReturnReasonService(),
+			returns.NewReturnPolicyService(),
 		},
 		suspendWatcher: auth.NewSuspendWatcher(readers.activeSession, auth.WallClock{}, auth.RuntimeLockNotifier{}),
+		errorFormatter: &backendErrorFormatter{logger: wailsErrorLogger{}},
 	}
 }
 
@@ -163,6 +187,7 @@ func (services boundServices) startup(ctx context.Context) {
 }
 
 func (services boundServices) setContext(ctx context.Context) {
+	services.errorFormatter.SetContext(ctx)
 	for _, service := range services.contextAware {
 		service.SetContext(ctx)
 	}
@@ -187,5 +212,23 @@ func startWindow(services boundServices) error {
 		BackgroundColour: &options.RGBA{R: 250, G: 250, B: 250, A: 1},
 		OnStartup:        services.startup,
 		Bind:             services.bindings(),
+		ErrorFormatter:   services.errorFormatter.Format,
 	})
+}
+
+func (logger wailsErrorLogger) LogError(ctx context.Context, message string) {
+	runtime.LogError(ctx, message)
+}
+
+func (formatter *backendErrorFormatter) SetContext(ctx context.Context) {
+	formatter.ctx = ctx
+}
+
+func (formatter *backendErrorFormatter) Format(err error) any {
+	var domainError domain.DomainError
+	if errors.As(err, &domainError) {
+		return domainError.Error()
+	}
+	formatter.logger.LogError(formatter.ctx, err.Error())
+	return domain.ErrInternal.Error()
 }

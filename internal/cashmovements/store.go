@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"pos/internal/database"
 	"pos/internal/shifts"
 )
 
@@ -30,9 +31,11 @@ const (
 		WHERE cash_movement.shift_id = ?
 		ORDER BY cash_movement.created_at, cash_movement.id`
 
-	insertCashMovement = `
+	insertCashMovementIntoOpenShift = `
 		INSERT INTO cash_movement (shift_id, user_id, category_id, created_at, amount, note)
-		VALUES (?, ?, ?, ?, ?, NULLIF(?, ''))`
+		SELECT shift.id, ?, ?, ?, ?, NULLIF(?, '')
+		FROM shift
+		WHERE shift.id = ? AND shift.status = 'open'`
 
 	selectCashMovementTotalsByShiftID = `
 		SELECT
@@ -78,20 +81,36 @@ func (store *Store) FindByShiftID(ctx context.Context, shiftID shifts.ShiftID) (
 	return scanCashMovements(rows)
 }
 
-func (store *Store) Insert(ctx context.Context, cashMovement CashMovement) (CashMovement, error) {
-	result, err := store.database.ExecContext(ctx, insertCashMovement,
-		cashMovement.ShiftID, cashMovement.UserID, cashMovement.Category.ID, cashMovement.CreatedAt, cashMovement.Amount, cashMovement.Note)
+func (store *Store) Begin(ctx context.Context) (*sql.Tx, error) {
+	transaction, err := store.database.BeginTx(ctx, nil)
+	return transaction, wrapError("begin cash movement", err)
+}
+
+func (store *Store) Insert(ctx context.Context, transaction *sql.Tx, cashMovement CashMovement) (CashMovement, error) {
+	result, err := transaction.ExecContext(ctx, insertCashMovementIntoOpenShift,
+		cashMovement.UserID, cashMovement.Category.ID, cashMovement.CreatedAt, cashMovement.Amount, cashMovement.Note, cashMovement.ShiftID)
 	if err != nil {
 		return CashMovement{}, fmt.Errorf("insert cash movement: %w", err)
+	}
+	return withInsertedID(cashMovement, result)
+}
+
+func withInsertedID(cashMovement CashMovement, result sql.Result) (CashMovement, error) {
+	insertedMovements, err := result.RowsAffected()
+	if err != nil {
+		return CashMovement{}, fmt.Errorf("count inserted cash movements: %w", err)
+	}
+	if insertedMovements == 0 {
+		return CashMovement{}, shifts.ErrRegisterClosed
 	}
 	insertedID, err := result.LastInsertId()
 	cashMovement.ID = CashMovementID(insertedID)
 	return cashMovement, wrapError("read inserted cash movement id", err)
 }
 
-func (store *Store) FindCashMovementTotalsByShiftID(ctx context.Context, shiftID shifts.ShiftID) (shifts.CashMovementTotals, error) {
+func (store *Store) FindCashMovementTotalsByShiftID(ctx context.Context, querier database.Querier, shiftID shifts.ShiftID) (shifts.CashMovementTotals, error) {
 	var totals shifts.CashMovementTotals
-	err := store.database.QueryRowContext(ctx, selectCashMovementTotalsByShiftID, movementTypeIn, movementTypeOut, shiftID).
+	err := querier.QueryRowContext(ctx, selectCashMovementTotalsByShiftID, movementTypeIn, movementTypeOut, shiftID).
 		Scan(&totals.In, &totals.Out)
 	return totals, wrapError("find cash movement totals", err)
 }

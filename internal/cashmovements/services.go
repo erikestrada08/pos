@@ -2,8 +2,10 @@ package cashmovements
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
+	"pos/internal/database"
 	"pos/internal/domain"
 	"pos/internal/shifts"
 )
@@ -12,8 +14,12 @@ type OpenShiftFinder interface {
 	FindOpenShift(ctx context.Context) (shifts.Shift, error)
 }
 
+type ExpectedCashFinder interface {
+	FindOpenShiftWithExpectedCash(ctx context.Context, querier database.Querier) (shifts.Shift, int64, error)
+}
+
 type ActingUserFinder interface {
-	FindActingUserID(ctx context.Context) (domain.UserID, error)
+	FindActingUserWith(ctx context.Context, permission domain.PermissionCode) (domain.UserID, error)
 }
 
 type CashMovementCategoryService struct {
@@ -22,10 +28,11 @@ type CashMovementCategoryService struct {
 }
 
 type CashMovementService struct {
-	ctx         context.Context
-	store       *Store
-	openShifts  OpenShiftFinder
-	actingUsers ActingUserFinder
+	ctx          context.Context
+	store        *Store
+	openShifts   OpenShiftFinder
+	expectedCash ExpectedCashFinder
+	actingUsers  ActingUserFinder
 }
 
 func NewCashMovementCategoryService(store *Store) *CashMovementCategoryService {
@@ -44,8 +51,8 @@ func (service *CashMovementCategoryService) Index() ([]CategoryResource, error) 
 	return toCategoryResources(categories), nil
 }
 
-func NewCashMovementService(store *Store, openShifts OpenShiftFinder, actingUsers ActingUserFinder) *CashMovementService {
-	return &CashMovementService{store: store, openShifts: openShifts, actingUsers: actingUsers}
+func NewCashMovementService(store *Store, openShifts OpenShiftFinder, expectedCash ExpectedCashFinder, actingUsers ActingUserFinder) *CashMovementService {
+	return &CashMovementService{store: store, openShifts: openShifts, expectedCash: expectedCash, actingUsers: actingUsers}
 }
 
 func (service *CashMovementService) SetContext(ctx context.Context) {
@@ -72,25 +79,25 @@ func (service *CashMovementService) listMovementsOf(ctx context.Context, shiftID
 }
 
 func (service *CashMovementService) Store(request StoreCashMovementRequest) (CashMovementResource, error) {
-	if err := request.validate(); err != nil {
-		return CashMovementResource{}, err
-	}
 	cashMovement, err := service.buildCashMovement(service.ctx, request)
 	if err != nil {
 		return CashMovementResource{}, err
 	}
-	return service.recordCashMovement(service.ctx, cashMovement)
+	storedCashMovement, err := service.recordWithinCashLimit(service.ctx, cashMovement)
+	if err != nil {
+		return CashMovementResource{}, err
+	}
+	return toCashMovementResource(storedCashMovement), nil
 }
 
 func (service *CashMovementService) buildCashMovement(ctx context.Context, request StoreCashMovementRequest) (CashMovement, error) {
-	attribution, err := service.findAttribution(ctx)
+	actingUserID, err := service.findCashMovementAuthor(ctx, request)
 	if err != nil {
 		return CashMovement{}, err
 	}
 	category, err := service.store.FindActiveCategoryByID(ctx, request.CategoryID)
 	return CashMovement{
-		ShiftID:   attribution.shiftID,
-		UserID:    attribution.userID,
+		UserID:    actingUserID,
 		CreatedAt: domain.CurrentTimestamp(),
 		Category:  category,
 		Amount:    request.Amount,
@@ -98,19 +105,35 @@ func (service *CashMovementService) buildCashMovement(ctx context.Context, reque
 	}, err
 }
 
-func (service *CashMovementService) findAttribution(ctx context.Context) (cashMovementAttribution, error) {
-	actingUserID, err := service.actingUsers.FindActingUserID(ctx)
+func (service *CashMovementService) findCashMovementAuthor(ctx context.Context, request StoreCashMovementRequest) (domain.UserID, error) {
+	actingUserID, err := service.actingUsers.FindActingUserWith(ctx, domain.PermissionCashMovementManage)
 	if err != nil {
-		return cashMovementAttribution{}, err
+		return 0, err
 	}
-	openShift, err := service.openShifts.FindOpenShift(ctx)
-	return cashMovementAttribution{shiftID: openShift.ID, userID: actingUserID}, err
+	return actingUserID, request.validate()
 }
 
-func (service *CashMovementService) recordCashMovement(ctx context.Context, cashMovement CashMovement) (CashMovementResource, error) {
-	storedCashMovement, err := service.store.Insert(ctx, cashMovement)
+func (service *CashMovementService) recordWithinCashLimit(ctx context.Context, cashMovement CashMovement) (CashMovement, error) {
+	transaction, err := service.store.Begin(ctx)
 	if err != nil {
-		return CashMovementResource{}, err
+		return CashMovement{}, err
 	}
-	return toCashMovementResource(storedCashMovement), nil
+	defer transaction.Rollback()
+	storedCashMovement, err := service.insertWithinCashLimit(ctx, transaction, cashMovement)
+	if err != nil {
+		return CashMovement{}, err
+	}
+	return storedCashMovement, transaction.Commit()
+}
+
+func (service *CashMovementService) insertWithinCashLimit(ctx context.Context, transaction *sql.Tx, cashMovement CashMovement) (CashMovement, error) {
+	openShift, expectedCash, err := service.expectedCash.FindOpenShiftWithExpectedCash(ctx, transaction)
+	if err != nil {
+		return CashMovement{}, err
+	}
+	if cashMovement.exceedsCash(expectedCash) {
+		return CashMovement{}, ErrCashMovementExceedsCash
+	}
+	cashMovement.ShiftID = openShift.ID
+	return service.store.Insert(ctx, transaction, cashMovement)
 }

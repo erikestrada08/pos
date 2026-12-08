@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
@@ -14,6 +18,7 @@ import (
 	"pos/internal/cashmovements"
 	"pos/internal/catalog"
 	"pos/internal/database"
+	"pos/internal/domain"
 	"pos/internal/returns"
 	"pos/internal/sales"
 	"pos/internal/shifts"
@@ -23,6 +28,7 @@ const (
 	integrationDatabaseFileName = "integration.db"
 	testDocumentNumber          = "1000000001"
 	testPin                     = "1234"
+	closingRaceAttempts         = 20
 
 	insertTestUser = `
 		INSERT OR IGNORE INTO role (id, name) VALUES (1, 'Cajero jefe');
@@ -182,7 +188,7 @@ func TestFullShiftJourneyMatchesTheFrontendContract(t *testing.T) {
 
 	cashSale := must(app.sales.Store(sales.StoreSaleRequest{
 		Items:         []sales.SaleItemRequest{{ProductID: 1, Quantity: 2}},
-		PaymentMethod: "cash", Payments: sales.PaymentsRequest{Cash: 24000}, ChangeGiven: 26000,
+		PaymentMethod: "cash", Payments: sales.PaymentsRequest{Cash: 24000}, CashReceived: 50000,
 	}))
 	expectJSONKeys(t, "stored sale", cashSale, "invoiceNumber", "total", "changeGiven", "nextInvoiceNumber")
 	must(app.sales.Store(sales.StoreSaleRequest{
@@ -195,7 +201,7 @@ func TestFullShiftJourneyMatchesTheFrontendContract(t *testing.T) {
 	}))
 	mixedSale := must(app.sales.Store(sales.StoreSaleRequest{
 		Items:         []sales.SaleItemRequest{{ProductID: 4, Quantity: 2}},
-		PaymentMethod: "mixed", Payments: sales.PaymentsRequest{Cash: 6000, Card: 20000, Transfer: 10000}, ChangeGiven: 4000,
+		PaymentMethod: "mixed", Payments: sales.PaymentsRequest{Cash: 6000, Card: 20000, Transfer: 10000}, CashReceived: 10000, TransferPlatform: "Nequi",
 	}))
 	if mixedSale.InvoiceNumber != "FAC-00004" || mixedSale.NextInvoiceNumber != "FAC-00005" {
 		t.Fatalf("mixed sale: %+v", mixedSale)
@@ -206,7 +212,7 @@ func TestFullShiftJourneyMatchesTheFrontendContract(t *testing.T) {
 	must(app.movements.Store(cashmovements.StoreCashMovementRequest{CategoryID: 5, Amount: 45000}))
 
 	invoice := must(app.invoices.Show("1"))
-	expectJSONKeys(t, "invoice", *invoice, "id", "invoiceNumber", "createdAt", "paymentMethod", "customerName", "paymentReference", "transferPlatform", "items", "total")
+	expectJSONKeys(t, "invoice", *invoice, "id", "invoiceNumber", "createdAt", "paymentMethod", "customerName", "paymentReference", "transferPlatform", "items", "total", "returnDeadline", "isReturnable")
 	expectJSONKeys(t, "invoice item", invoice.Items[0], "id", "productId", "productName", "icon", "tone", "unitPrice", "quantity", "returnedQuantity")
 	expectJSONKeys(t, "recent invoice", must(app.invoices.Index(5))[0], "invoiceNumber", "createdAt")
 	saleReturn := must(app.saleReturns.Store(returns.StoreSaleReturnRequest{
@@ -236,5 +242,77 @@ func TestFullShiftJourneyMatchesTheFrontendContract(t *testing.T) {
 	}
 	if must(reopened.invoiceNumber.Show()) != "FAC-00005" {
 		t.Fatal("invoice sequence was not persisted")
+	}
+}
+
+func TestCashMovementDuringClosingIsCountedOrRejected(t *testing.T) {
+	app := openApplication(t, filepath.Join(t.TempDir(), integrationDatabaseFileName))
+	must(app.session.Store(auth.StoreSessionRequest{DocumentNumber: testDocumentNumber, Pin: testPin}))
+	registerID := must(app.registers.Index())[0].ID
+	for attempt := 0; attempt < closingRaceAttempts; attempt++ {
+		must(app.shifts.Store(shifts.OpenShiftRequest{RegisterID: registerID, OpeningFloat: 200000}))
+		inflowErr, audit, closeErr := raceInflowAgainstClosing(app)
+		if closeErr != nil {
+			t.Fatalf("attempt %d: close: %v", attempt, closeErr)
+		}
+		expectInflowCountedOrRejected(t, attempt, inflowErr, audit)
+	}
+}
+
+func raceInflowAgainstClosing(app application) (error, shifts.ClosingAuditResource, error) {
+	var waitGroup sync.WaitGroup
+	var inflowErr, closeErr error
+	var audit shifts.ClosingAuditResource
+	waitGroup.Add(2)
+	go func() {
+		defer waitGroup.Done()
+		_, inflowErr = app.movements.Store(cashmovements.StoreCashMovementRequest{CategoryID: 1, Amount: 50000})
+	}()
+	go func() {
+		defer waitGroup.Done()
+		audit, closeErr = app.shifts.Update(shifts.CloseShiftRequest{NextFloat: 200000})
+	}()
+	waitGroup.Wait()
+	return inflowErr, audit, closeErr
+}
+
+func expectInflowCountedOrRejected(t *testing.T, attempt int, inflowErr error, audit shifts.ClosingAuditResource) {
+	t.Helper()
+	if inflowErr == nil && (audit.CashIn != 50000 || audit.CashExpected != 250000) {
+		t.Fatalf("attempt %d: the inflow was saved but not counted: %+v", attempt, audit)
+	}
+	if inflowErr != nil && (!errors.Is(inflowErr, shifts.ErrRegisterClosed) || audit.CashExpected != 200000) {
+		t.Fatalf("attempt %d: inflow %v with audit %+v", attempt, inflowErr, audit)
+	}
+}
+
+type recordingErrorLogger struct {
+	messages []string
+}
+
+func (logger *recordingErrorLogger) LogError(ctx context.Context, message string) {
+	logger.messages = append(logger.messages, message)
+}
+
+func TestErrorFormatterKeepsDomainErrorsAndHidesInternalOnes(t *testing.T) {
+	logger := &recordingErrorLogger{}
+	formatter := &backendErrorFormatter{ctx: context.Background(), logger: logger}
+	wrapped := fmt.Errorf("insert sale: %w", shifts.ErrRegisterClosed)
+	if formatted := formatter.Format(wrapped); formatted != shifts.ErrRegisterClosed.Error() {
+		t.Fatalf("wrapped domain error: got %v", formatted)
+	}
+	databasePath := filepath.Join(t.TempDir(), integrationDatabaseFileName)
+	sqliteDatabase, err := database.Open(databasePath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer closeDatabase(sqliteDatabase)
+	_, sqliteErr := sqliteDatabase.Exec(`SELECT * FROM missing_table`)
+	formatted, isText := formatter.Format(fmt.Errorf("open %s: %w", databasePath, sqliteErr)).(string)
+	if !isText || formatted != domain.ErrInternal.Error() || strings.Contains(formatted, databasePath) {
+		t.Fatalf("sqlite error: got %v", formatted)
+	}
+	if len(logger.messages) != 1 || !strings.Contains(logger.messages[0], "missing_table") {
+		t.Fatalf("logged %v", logger.messages)
 	}
 }

@@ -35,7 +35,14 @@
           v-model:reference="paymentReference"
           :platforms="transferPlatforms"
         />
-        <MixedPayment v-else v-model="mixedPayments" :change="breakdown.changeGiven" :missing="missingAmount" />
+        <MixedPayment
+          v-else
+          v-model="mixedPayments"
+          v-model:platform="transferPlatform"
+          :platforms="transferPlatforms"
+          :change="breakdown.changeGiven"
+          :missing="missingAmount"
+        />
       </div>
 
       <div class="px-5 pb-5 flex gap-2">
@@ -100,28 +107,33 @@ export default {
     ...mapState(useCartStore, ['total', 'invoiceNumber', 'transferPlatforms']),
     ...mapState(useUiStore, ['modalSubmitRequest']),
 
-    /** How much goes into each method, the change, what is still missing and whether it can be confirmed. */
+    /**
+     * How much goes into each method, the cash handed over, the change (shown before confirming; the
+     * backend computes the final one from cashReceived), what is still missing and whether it can be confirmed.
+     */
     breakdown() {
       const total = this.total
       if (this.paymentMethod === 'cash') {
         return {
           isComplete: this.cashReceived >= total,
           payments: { cash: total, card: 0, transfer: 0 },
+          cashReceived: this.cashReceived,
           changeGiven: Math.max(0, this.cashReceived - total),
           remaining: total - this.cashReceived,
         }
       }
       if (this.paymentMethod === 'card') {
-        return { isComplete: true, payments: { cash: 0, card: total, transfer: 0 }, changeGiven: 0, remaining: 0 }
+        return { isComplete: true, payments: { cash: 0, card: total, transfer: 0 }, cashReceived: 0, changeGiven: 0, remaining: 0 }
       }
       if (this.paymentMethod === 'transfer') {
-        return { isComplete: true, payments: { cash: 0, card: 0, transfer: total }, changeGiven: 0, remaining: 0 }
+        return { isComplete: true, payments: { cash: 0, card: 0, transfer: total }, cashReceived: 0, changeGiven: 0, remaining: 0 }
       }
       const { cash, card, transfer } = this.mixedPayments
       const overpaid = cash + card + transfer - total
       return {
         isComplete: overpaid >= 0 && overpaid <= cash && card + transfer <= total,
         payments: { cash: cash - Math.max(0, overpaid), card, transfer },
+        cashReceived: cash,
         changeGiven: Math.max(0, overpaid),
         remaining: -overpaid,
       }
@@ -177,9 +189,9 @@ export default {
         const createdSale = await this.checkout({
           paymentMethod: this.paymentMethod,
           payments: breakdown.payments,
-          changeGiven: breakdown.changeGiven,
+          cashReceived: breakdown.cashReceived,
           paymentReference: this.paymentReference.trim(),
-          transferPlatform: this.paymentMethod === 'transfer' ? this.transferPlatform : '',
+          transferPlatform: breakdown.payments.transfer > 0 ? this.transferPlatform : '',
         })
         this.closeModal()
         await this.loadShift()

@@ -24,9 +24,10 @@ wails build                     # binario de producción en build/bin/pos
 cd frontend && npm install      # instalar dependencias del frontend
 cd frontend && npm run build    # compilar solo el frontend a frontend/dist
 
-go run ./cmd/devseed            # crear el rol «Cajero jefe» y el usuario de prueba (idempotente)
+go run ./cmd/devseed -dev       # crear el rol «Cajero jefe» y el usuario de prueba (idempotente)
 go vet ./...                    # revisar el código Go
 go test ./...                   # pruebas de Go
+./scripts/security-check.sh     # vet, test -race, govulncheck, gosec y control de SQL armado (antes de entregar)
 wails generate module           # regenerar los bindings de frontend/wailsjs tras cambiar métodos expuestos
 ```
 
@@ -49,13 +50,14 @@ Las migraciones no crean usuarios. Para poder entrar en desarrollo:
 
 ```bash
 rm -f ~/.config/pos/pos.db ~/.config/pos/pos.db-wal ~/.config/pos/pos.db-shm   # solo una vez tras la migración 0007
-go run ./cmd/devseed            # aplica las migraciones y crea el rol y el usuario de prueba
+go run ./cmd/devseed -dev       # aplica las migraciones y crea el rol y el usuario de prueba
 wails dev                       # entrar con cédula 1000000001 y PIN 1234 (Juan Pérez Gómez)
 ```
 
 La migración `0007_auth.sql` reemplaza la tabla `cashier` por `user`: una base de
 desarrollo que ya tenga turnos no migra y hay que borrarla una vez.
-`go run ./cmd/devseed` se puede correr varias veces sin duplicar datos (`cmd/devseed/dev_seed.sql`).
+`go run ./cmd/devseed -dev` se puede correr varias veces sin duplicar datos (`cmd/devseed/dev_seed.sql`).
+Sin `-dev` no escribe nada: crea un usuario con PIN conocido y no debe correrse en la base de la tienda.
 La sesión vence tras `session_setting.idle_timeout_minutes` (5 por defecto) sin actividad
 o al suspender el equipo (`session_setting.lock_on_suspend`).
 

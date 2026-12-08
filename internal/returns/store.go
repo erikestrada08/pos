@@ -11,8 +11,6 @@ import (
 )
 
 const (
-	saleReturnItemColumnCount = 4
-
 	selectReturnedQuantitiesBySaleItemIDs = `
 		SELECT sale_item_id, SUM(quantity)
 		FROM sale_return_item
@@ -20,21 +18,25 @@ const (
 		GROUP BY sale_item_id`
 
 	selectSaleReturnsByShiftID = `
-		SELECT sale_return.id, sale_return.shift_id, sale_return.created_at, sale_return.reason,
-			sale_return.item_condition, sale_return.refund_method, sale_return.total, MIN(sale_return_item.sale_item_id)
+		SELECT id, shift_id, sale_id, created_at, reason, item_condition, refund_method, total
 		FROM sale_return
-		JOIN sale_return_item ON sale_return_item.sale_return_id = sale_return.id
-		WHERE sale_return.shift_id = ?
-		GROUP BY sale_return.id
-		ORDER BY sale_return.created_at, sale_return.id`
+		WHERE shift_id = ?
+		ORDER BY created_at, id`
 
-	insertSaleReturn = `
-		INSERT INTO sale_return (shift_id, user_id, created_at, reason, item_condition, refund_method, total)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`
+	insertSaleReturnIntoOpenShift = `
+		INSERT INTO sale_return (shift_id, sale_id, user_id, created_at, reason, item_condition, refund_method, total)
+		SELECT shift.id, ?, ?, ?, ?, ?, ?, ?
+		FROM shift
+		WHERE shift.id = ? AND shift.status = 'open'`
 
-	insertSaleReturnItems = `
+	insertSaleReturnItemWithinSoldQuantity = `
 		INSERT INTO sale_return_item (sale_return_id, sale_item_id, quantity, unit_price)
-		VALUES %s`
+		SELECT ?, sale_item.id, ?, ?
+		FROM sale_item
+		WHERE sale_item.id = ?
+			AND sale_item.quantity - COALESCE(
+				(SELECT SUM(sale_return_item.quantity) FROM sale_return_item WHERE sale_return_item.sale_item_id = sale_item.id), 0
+			) >= ?`
 
 	selectRefundTotalsByShiftID = `
 		SELECT
@@ -75,50 +77,68 @@ func (store *Store) FindByShiftID(ctx context.Context, shiftID shifts.ShiftID) (
 	return scanSaleReturns(rows)
 }
 
-func (store *Store) Insert(ctx context.Context, saleReturn SaleReturn) (SaleReturn, error) {
+func (store *Store) Begin(ctx context.Context) (*sql.Tx, error) {
 	transaction, err := store.database.BeginTx(ctx, nil)
-	if err != nil {
-		return SaleReturn{}, fmt.Errorf("begin insert sale return: %w", err)
-	}
-	defer transaction.Rollback()
-	storedSaleReturn, err := insertSaleReturnWithin(ctx, transaction, saleReturn)
-	if err != nil {
-		return SaleReturn{}, err
-	}
-	return storedSaleReturn, wrapError("commit sale return", transaction.Commit())
+	return transaction, wrapError("begin sale return", err)
 }
 
-func insertSaleReturnWithin(ctx context.Context, transaction *sql.Tx, saleReturn SaleReturn) (SaleReturn, error) {
-	result, err := transaction.ExecContext(ctx, insertSaleReturn, saleReturn.ShiftID, saleReturn.UserID, saleReturn.CreatedAt,
-		saleReturn.Reason, saleReturn.ItemCondition, saleReturn.RefundMethod, saleReturn.Total)
+func (store *Store) Insert(ctx context.Context, transaction *sql.Tx, saleReturn SaleReturn) (SaleReturn, error) {
+	result, err := transaction.ExecContext(ctx, insertSaleReturnIntoOpenShift, saleReturn.SaleID, saleReturn.UserID, saleReturn.CreatedAt,
+		saleReturn.Reason, saleReturn.ItemCondition, saleReturn.RefundMethod, saleReturn.Total, saleReturn.ShiftID)
 	if err != nil {
 		return SaleReturn{}, fmt.Errorf("insert sale return: %w", err)
 	}
-	insertedID, err := result.LastInsertId()
+	saleReturn.ID, err = insertedSaleReturnID(result)
 	if err != nil {
-		return SaleReturn{}, fmt.Errorf("read inserted sale return id: %w", err)
+		return SaleReturn{}, err
 	}
-	saleReturn.ID = SaleReturnID(insertedID)
 	return saleReturn, insertSaleReturnItemsOf(ctx, transaction, saleReturn)
 }
 
-func insertSaleReturnItemsOf(ctx context.Context, transaction *sql.Tx, saleReturn SaleReturn) error {
-	query := fmt.Sprintf(insertSaleReturnItems, database.ValueGroups(len(saleReturn.Items), saleReturnItemColumnCount))
-	_, err := transaction.ExecContext(ctx, query, saleReturnItemArguments(saleReturn)...)
-	return wrapError("insert sale return items", err)
-}
-
-func saleReturnItemArguments(saleReturn SaleReturn) []any {
-	arguments := make([]any, 0, len(saleReturn.Items)*saleReturnItemColumnCount)
-	for _, item := range saleReturn.Items {
-		arguments = append(arguments, saleReturn.ID, item.SaleItemID, item.Quantity, item.UnitPrice)
+func insertedSaleReturnID(result sql.Result) (SaleReturnID, error) {
+	insertedSaleReturns, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count inserted sale returns: %w", err)
 	}
-	return arguments
+	if insertedSaleReturns == 0 {
+		return 0, shifts.ErrRegisterClosed
+	}
+	insertedID, err := result.LastInsertId()
+	return SaleReturnID(insertedID), wrapError("read inserted sale return id", err)
 }
 
-func (store *Store) FindRefundTotalsByShiftID(ctx context.Context, shiftID shifts.ShiftID) (shifts.RefundTotals, error) {
+func insertSaleReturnItemsOf(ctx context.Context, transaction *sql.Tx, saleReturn SaleReturn) error {
+	for _, item := range saleReturn.Items {
+		if err := insertSaleReturnItem(ctx, transaction, saleReturn.ID, item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func insertSaleReturnItem(ctx context.Context, transaction *sql.Tx, saleReturnID SaleReturnID, item SaleReturnItem) error {
+	result, err := transaction.ExecContext(ctx, insertSaleReturnItemWithinSoldQuantity,
+		saleReturnID, item.Quantity, item.UnitPrice, item.SaleItemID, item.Quantity)
+	if err != nil {
+		return fmt.Errorf("insert sale return item: %w", err)
+	}
+	return ensureItemWasInserted(result)
+}
+
+func ensureItemWasInserted(result sql.Result) error {
+	insertedItems, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count inserted sale return items: %w", err)
+	}
+	if insertedItems == 0 {
+		return ErrSaleReturnQuantityInvalid
+	}
+	return nil
+}
+
+func (store *Store) FindRefundTotalsByShiftID(ctx context.Context, querier database.Querier, shiftID shifts.ShiftID) (shifts.RefundTotals, error) {
 	var totals shifts.RefundTotals
-	err := store.database.QueryRowContext(ctx, selectRefundTotalsByShiftID, refundMethodCash, refundMethodCard, refundMethodTransfer, shiftID).
+	err := querier.QueryRowContext(ctx, selectRefundTotalsByShiftID, refundMethodCash, refundMethodCard, refundMethodTransfer, shiftID).
 		Scan(&totals.Cash, &totals.Card, &totals.Transfer)
 	return totals, wrapError("find refund totals", err)
 }
@@ -140,8 +160,8 @@ func scanSaleReturns(rows *sql.Rows) ([]SaleReturn, error) {
 	saleReturns := []SaleReturn{}
 	for rows.Next() {
 		var saleReturn SaleReturn
-		err := rows.Scan(&saleReturn.ID, &saleReturn.ShiftID, &saleReturn.CreatedAt, &saleReturn.Reason,
-			&saleReturn.ItemCondition, &saleReturn.RefundMethod, &saleReturn.Total, &saleReturn.firstSaleItemID)
+		err := rows.Scan(&saleReturn.ID, &saleReturn.ShiftID, &saleReturn.SaleID, &saleReturn.CreatedAt, &saleReturn.Reason,
+			&saleReturn.ItemCondition, &saleReturn.RefundMethod, &saleReturn.Total)
 		if err != nil {
 			return nil, fmt.Errorf("scan sale return: %w", err)
 		}

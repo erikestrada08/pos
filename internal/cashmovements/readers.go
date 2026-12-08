@@ -3,6 +3,7 @@ package cashmovements
 import (
 	"context"
 
+	"pos/internal/database"
 	"pos/internal/shifts"
 )
 
@@ -14,6 +15,6 @@ func NewShiftTotalsReader(store *Store) *ShiftTotalsReader {
 	return &ShiftTotalsReader{store: store}
 }
 
-func (reader *ShiftTotalsReader) FindCashMovementTotalsByShiftID(ctx context.Context, shiftID shifts.ShiftID) (shifts.CashMovementTotals, error) {
-	return reader.store.FindCashMovementTotalsByShiftID(ctx, shiftID)
+func (reader *ShiftTotalsReader) FindCashMovementTotalsByShiftID(ctx context.Context, querier database.Querier, shiftID shifts.ShiftID) (shifts.CashMovementTotals, error) {
+	return reader.store.FindCashMovementTotalsByShiftID(ctx, querier, shiftID)
 }

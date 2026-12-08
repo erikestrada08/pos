@@ -2,6 +2,11 @@ package domain
 
 import "encoding/json"
 
+var ErrInternal = DomainError{
+	Code:    "INTERNAL_ERROR",
+	Message: "Ocurrió un error, intenta de nuevo",
+}
+
 type DomainError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`

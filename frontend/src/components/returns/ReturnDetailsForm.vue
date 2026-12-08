@@ -52,6 +52,7 @@ export default {
         { value: 'cash', label: 'Efectivo' },
         { value: 'card', label: 'Reverso datáfono' },
         { value: 'transfer', label: 'Transferencia' },
+        { value: 'exchange', label: 'Reposición' },
       ],
     }
   },

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -12,6 +13,8 @@ import (
 
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
+
+var errForeignKeyViolation = errors.New("foreign key violation")
 
 const (
 	migrationsFolder = "migrations"
@@ -29,6 +32,10 @@ const (
 	insertAppliedVersion = `
 		INSERT INTO schema_migration (version)
 		VALUES (?)`
+
+	disableForeignKeys = `PRAGMA foreign_keys = OFF`
+	enableForeignKeys  = `PRAGMA foreign_keys = ON`
+	checkForeignKeys   = `PRAGMA foreign_key_check`
 )
 
 type migration struct {
@@ -37,20 +44,20 @@ type migration struct {
 }
 
 func Migrate(ctx context.Context, database *sql.DB) error {
-	pendingMigrations, err := findPendingMigrations(ctx, database)
+	connection, err := database.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("reserve migration connection: %w", err)
+	}
+	defer connection.Close()
+	pendingMigrations, err := findPendingMigrations(ctx, connection)
 	if err != nil {
 		return err
 	}
-	for _, pendingMigration := range pendingMigrations {
-		if err := applyMigration(ctx, database, pendingMigration); err != nil {
-			return err
-		}
-	}
-	return nil
+	return applyWithoutForeignKeys(ctx, connection, pendingMigrations)
 }
 
-func findPendingMigrations(ctx context.Context, database *sql.DB) ([]migration, error) {
-	isAppliedByVersion, err := findAppliedVersions(ctx, database)
+func findPendingMigrations(ctx context.Context, connection *sql.Conn) ([]migration, error) {
+	isAppliedByVersion, err := findAppliedVersions(ctx, connection)
 	if err != nil {
 		return nil, err
 	}
@@ -61,11 +68,11 @@ func findPendingMigrations(ctx context.Context, database *sql.DB) ([]migration, 
 	return withoutAppliedMigrations(migrations, isAppliedByVersion), nil
 }
 
-func findAppliedVersions(ctx context.Context, database *sql.DB) (map[string]bool, error) {
-	if _, err := database.ExecContext(ctx, createMigrationTable); err != nil {
+func findAppliedVersions(ctx context.Context, connection *sql.Conn) (map[string]bool, error) {
+	if _, err := connection.ExecContext(ctx, createMigrationTable); err != nil {
 		return nil, fmt.Errorf("create migration table: %w", err)
 	}
-	rows, err := database.QueryContext(ctx, selectAppliedVersions)
+	rows, err := connection.QueryContext(ctx, selectAppliedVersions)
 	if err != nil {
 		return nil, fmt.Errorf("find applied migrations: %w", err)
 	}
@@ -113,8 +120,29 @@ func withoutAppliedMigrations(migrations []migration, isAppliedByVersion map[str
 	return pendingMigrations
 }
 
-func applyMigration(ctx context.Context, database *sql.DB, pendingMigration migration) error {
-	transaction, err := database.BeginTx(ctx, nil)
+func applyWithoutForeignKeys(ctx context.Context, connection *sql.Conn, pendingMigrations []migration) error {
+	if _, err := connection.ExecContext(ctx, disableForeignKeys); err != nil {
+		return fmt.Errorf("disable foreign keys: %w", err)
+	}
+	return errors.Join(applyMigrations(ctx, connection, pendingMigrations), restoreForeignKeys(ctx, connection))
+}
+
+func restoreForeignKeys(ctx context.Context, connection *sql.Conn) error {
+	_, err := connection.ExecContext(ctx, enableForeignKeys)
+	return wrapError("enable foreign keys", err)
+}
+
+func applyMigrations(ctx context.Context, connection *sql.Conn, pendingMigrations []migration) error {
+	for _, pendingMigration := range pendingMigrations {
+		if err := applyMigration(ctx, connection, pendingMigration); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyMigration(ctx context.Context, connection *sql.Conn, pendingMigration migration) error {
+	transaction, err := connection.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin migration %s: %w", pendingMigration.version, err)
 	}
@@ -132,5 +160,17 @@ func runMigrationStatements(ctx context.Context, transaction *sql.Tx, pendingMig
 	if _, err := transaction.ExecContext(ctx, insertAppliedVersion, pendingMigration.version); err != nil {
 		return fmt.Errorf("record migration %s: %w", pendingMigration.version, err)
 	}
-	return nil
+	return ensureForeignKeysAreValid(ctx, transaction, pendingMigration.version)
+}
+
+func ensureForeignKeysAreValid(ctx context.Context, transaction *sql.Tx, version string) error {
+	rows, err := transaction.QueryContext(ctx, checkForeignKeys)
+	if err != nil {
+		return fmt.Errorf("check foreign keys of migration %s: %w", version, err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		return fmt.Errorf("migration %s: %w", version, errForeignKeyViolation)
+	}
+	return rows.Err()
 }

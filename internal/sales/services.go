@@ -18,7 +18,7 @@ type OpenShiftFinder interface {
 }
 
 type ActingUserFinder interface {
-	FindActingUserID(ctx context.Context) (domain.UserID, error)
+	FindActingUserWith(ctx context.Context, permission domain.PermissionCode) (domain.UserID, error)
 }
 
 type InvoiceNumberService struct {
@@ -88,7 +88,7 @@ func (service *SaleService) buildSale(ctx context.Context, request StoreSaleRequ
 }
 
 func (service *SaleService) findAttribution(ctx context.Context) (saleAttribution, error) {
-	actingUserID, err := service.actingUsers.FindActingUserID(ctx)
+	actingUserID, err := service.actingUsers.FindActingUserWith(ctx, domain.PermissionSaleCreate)
 	if err != nil {
 		return saleAttribution{}, err
 	}
@@ -135,7 +135,10 @@ func buildSaleItemFrom(product catalog.Product, quantity int64) SaleItem {
 }
 
 func buildSaleFrom(request StoreSaleRequest, attribution saleAttribution, items []SaleItem) (Sale, error) {
-	total := totalOf(items)
+	total, err := totalOf(items)
+	if err != nil {
+		return Sale{}, err
+	}
 	if request.payments().total() != total {
 		return Sale{}, ErrSalePaymentsMismatch
 	}
@@ -146,8 +149,8 @@ func buildSaleFrom(request StoreSaleRequest, attribution saleAttribution, items 
 		PaymentMethod:    request.PaymentMethod,
 		Total:            total,
 		Payments:         request.payments(),
-		ChangeGiven:      request.ChangeGiven,
-		TransferPlatform: request.transferPlatformForMethod(),
+		ChangeGiven:      request.changeGiven(),
+		TransferPlatform: request.transferPlatformForPayments(),
 		PaymentReference: request.trimmedReference(),
 		CustomerName:     defaultCustomerName,
 		Items:            items,
@@ -159,6 +162,5 @@ func (service *SaleService) recordSale(ctx context.Context, sale Sale) (StoredSa
 	if err != nil {
 		return StoredSaleResource{}, err
 	}
-	nextInvoiceNumber, err := service.store.FindNextInvoiceNumber(ctx)
-	return toStoredSaleResource(storedSale, nextInvoiceNumber), err
+	return toStoredSaleResource(storedSale, FormatInvoiceNumber(int64(storedSale.ID)+1)), nil
 }

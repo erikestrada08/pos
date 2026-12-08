@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
+	"pos/internal/database"
 	"pos/internal/database/databasetest"
 	"pos/internal/domain"
 )
@@ -29,12 +32,18 @@ const (
 
 var errSessionRequired = domain.DomainError{Code: "AUTH_SESSION_REQUIRED", Message: "La sesión expiró, inicia sesión"}
 
+var errPermissionDenied = domain.DomainError{Code: "AUTH_PERMISSION_DENIED", Message: "No tienes permiso para esta operación"}
+
 type fakeActingUsers struct {
-	userID domain.UserID
-	err    error
+	userID           domain.UserID
+	err              error
+	deniedPermission domain.PermissionCode
 }
 
-func (actingUsers *fakeActingUsers) FindActingUserID(ctx context.Context) (domain.UserID, error) {
+func (actingUsers *fakeActingUsers) FindActingUserWith(ctx context.Context, permission domain.PermissionCode) (domain.UserID, error) {
+	if permission == actingUsers.deniedPermission {
+		return 0, errPermissionDenied
+	}
 	return actingUsers.userID, actingUsers.err
 }
 
@@ -44,15 +53,15 @@ type fakeTotals struct {
 	refunds       RefundTotals
 }
 
-func (totals fakeTotals) FindSalesTotalsByShiftID(ctx context.Context, shiftID ShiftID) (SalesTotals, error) {
+func (totals fakeTotals) FindSalesTotalsByShiftID(ctx context.Context, querier database.Querier, shiftID ShiftID) (SalesTotals, error) {
 	return totals.sales, nil
 }
 
-func (totals fakeTotals) FindCashMovementTotalsByShiftID(ctx context.Context, shiftID ShiftID) (CashMovementTotals, error) {
+func (totals fakeTotals) FindCashMovementTotalsByShiftID(ctx context.Context, querier database.Querier, shiftID ShiftID) (CashMovementTotals, error) {
 	return totals.cashMovements, nil
 }
 
-func (totals fakeTotals) FindRefundTotalsByShiftID(ctx context.Context, shiftID ShiftID) (RefundTotals, error) {
+func (totals fakeTotals) FindRefundTotalsByShiftID(ctx context.Context, querier database.Querier, shiftID ShiftID) (RefundTotals, error) {
 	return totals.refunds, nil
 }
 
@@ -345,5 +354,118 @@ func TestAnotherUserClosesTheShift(t *testing.T) {
 	}
 	if openedByUserID != 101 || closedByUserID != 102 {
 		t.Fatalf("opened by %d, closed by %d", openedByUserID, closedByUserID)
+	}
+}
+
+func TestOpenShiftWithoutPermissionIsRejected(t *testing.T) {
+	fixture := openShifts(t, fakeTotals{})
+	fixture.actingUsers.deniedPermission = domain.PermissionShiftOpen
+	if _, err := fixture.shiftService.Store(OpenShiftRequest{RegisterID: 101, OpeningFloat: 0}); !errors.Is(err, errPermissionDenied) {
+		t.Fatalf("got %v, want errPermissionDenied", err)
+	}
+	var shiftCount int
+	if err := fixture.database.QueryRow(countShifts).Scan(&shiftCount); err != nil || shiftCount != 0 {
+		t.Fatalf("saved %d shifts (%v)", shiftCount, err)
+	}
+}
+
+func TestCloseShiftWithoutPermissionKeepsItOpen(t *testing.T) {
+	fixture := openShifts(t, fakeTotals{})
+	fixture.open(t, 0)
+	fixture.actingUsers.deniedPermission = domain.PermissionShiftClose
+	if _, err := fixture.shiftService.Update(CloseShiftRequest{}); !errors.Is(err, errPermissionDenied) {
+		t.Fatalf("got %v, want errPermissionDenied", err)
+	}
+	if fixture.status(t).Shift == nil {
+		t.Fatal("the shift was closed without permission")
+	}
+}
+
+func TestOpenShiftRejectsOutOfRangeFloatAndLongNote(t *testing.T) {
+	fixture := openShifts(t, fakeTotals{})
+	cases := []struct {
+		request  OpenShiftRequest
+		expected error
+	}{
+		{OpenShiftRequest{RegisterID: 101, OpeningFloat: 9223372036854775807}, ErrShiftOpeningFloatInvalid},
+		{OpenShiftRequest{RegisterID: 101, OpeningFloat: domain.MaxMoneyAmount + 1}, ErrShiftOpeningFloatInvalid},
+		{OpenShiftRequest{RegisterID: 101, OpeningNote: strings.Repeat("ñ", maxNoteLength+1)}, ErrShiftOpeningNoteTooLong},
+	}
+	for _, testCase := range cases {
+		if _, err := fixture.shiftService.Store(testCase.request); !errors.Is(err, testCase.expected) {
+			t.Errorf("request %+v: got %v, want %v", testCase.request.OpeningFloat, err, testCase.expected)
+		}
+	}
+	if status := fixture.status(t); status.Shift != nil {
+		t.Fatalf("a shift was opened: %+v", status.Shift)
+	}
+}
+
+func TestCloseShiftRejectsOutOfRangeCountAndKeepsShiftOpen(t *testing.T) {
+	fixture := openShifts(t, fakeTotals{})
+	fixture.open(t, 0)
+	invalidRequests := []CloseShiftRequest{
+		{QuantityByDenomination: map[int64]int64{100000: 10000}},
+		{CoinsCounted: domain.MaxMoneyAmount + 1},
+		{NextFloat: 9223372036854775807},
+	}
+	for _, request := range invalidRequests {
+		if _, err := fixture.shiftService.Update(request); !errors.Is(err, ErrShiftCashCountInvalid) {
+			t.Errorf("request %+v: got %v", request, err)
+		}
+	}
+	if fixture.status(t).Shift == nil {
+		t.Fatal("the shift was closed by an out-of-range count")
+	}
+}
+
+func TestSimultaneousOpeningsOnDifferentRegistersOpenOnlyOne(t *testing.T) {
+	fixture := openShifts(t, fakeTotals{})
+	var waitGroup sync.WaitGroup
+	errs := make([]error, 2)
+	for position, registerID := range []RegisterID{101, 102} {
+		waitGroup.Add(1)
+		go func() {
+			defer waitGroup.Done()
+			_, errs[position] = fixture.shiftService.Store(OpenShiftRequest{RegisterID: registerID})
+		}()
+	}
+	waitGroup.Wait()
+	rejectedOpenings := 0
+	for _, err := range errs {
+		if errors.Is(err, ErrShiftAlreadyOpen) {
+			rejectedOpenings++
+		}
+	}
+	var shiftCount int
+	if err := fixture.database.QueryRow(countShifts).Scan(&shiftCount); err != nil || shiftCount != 1 || rejectedOpenings != 1 {
+		t.Fatalf("shifts = %d, rejected = %d (%v, %v)", shiftCount, rejectedOpenings, errs, err)
+	}
+}
+
+func TestInsertOpenShiftRejectsASecondOpenShift(t *testing.T) {
+	fixture := openShifts(t, fakeTotals{})
+	fixture.open(t, 0)
+	shift := Shift{RegisterID: 102, OpenedBy: User{ID: 101}, OpenedAt: domain.CurrentTimestamp()}
+	if err := fixture.store.InsertOpenShift(context.Background(), shift); !errors.Is(err, ErrShiftAlreadyOpen) {
+		t.Fatalf("got %v, want ErrShiftAlreadyOpen", err)
+	}
+}
+
+func TestLastClosingKeepsTheStoredAudit(t *testing.T) {
+	totals := balancedTotals()
+	fixture := openShifts(t, totals)
+	fixture.open(t, 200000)
+	audit := fixture.close(t, CloseShiftRequest{QuantityByDenomination: map[int64]int64{100000: 5}, NextFloat: 200000})
+	changedTotals := totals
+	changedTotals.refunds = RefundTotals{Cash: 99000, Card: 99000}
+	changedTotals.sales.Cash = 1
+	fixture.statusService.totals = TotalsFinders{Sales: changedTotals, CashMovements: changedTotals, Refunds: changedTotals}
+	lastClosing := fixture.status(t).LastClosing
+	if lastClosing == nil || *lastClosing != audit {
+		t.Fatalf("last closing changed:\n got  %+v\n want %+v", lastClosing, audit)
+	}
+	if audit.CashExpected != 500000 || audit.CashSales != 300000 || audit.CashRefunds != 5000 || audit.CardTotal != 60000 {
+		t.Fatalf("got %+v", audit)
 	}
 }

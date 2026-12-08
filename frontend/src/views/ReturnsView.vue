@@ -1,17 +1,34 @@
 <template>
   <PageLayout title="Devoluciones">
     <div class="max-w-5xl mx-auto p-4 space-y-4">
+      <p v-if="returnWindowDays" class="flex items-center gap-2 text-sm text-zinc-500">
+        <AppIcon name="alert" size="w-4 h-4 text-zinc-400" />
+        Se aceptan devoluciones hasta {{ returnWindowDays }} días después de la venta
+      </p>
       <InvoiceSearch />
 
       <template v-if="invoice">
         <div :class="card">
           <div class="px-5 py-3.5 flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-zinc-200 dark:border-zinc-800">
             <span class="font-semibold num">{{ invoice.invoiceNumber }}</span>
-            <span class="text-sm text-zinc-500">Hoy {{ time(invoice.createdAt) }}</span>
+            <span class="text-sm text-zinc-500 num">{{ date(invoice.createdAt) }} {{ time(invoice.createdAt) }}</span>
             <span class="text-sm text-zinc-500">{{ invoice.customerName }}</span>
             <span class="text-sm text-zinc-500">{{ methodLabel(invoice.paymentMethod) }}</span>
             <div class="flex-1"></div>
             <span class="text-sm num font-medium">{{ money(invoice.total) }}</span>
+          </div>
+          <div
+            v-if="isInvoiceReturnable"
+            class="px-5 py-2 text-xs text-zinc-500 border-b border-zinc-100 dark:border-zinc-800"
+          >
+            Se puede devolver hasta el <span class="num">{{ date(invoice.returnDeadline) }} {{ time(invoice.returnDeadline) }}</span>
+          </div>
+          <div
+            v-else
+            class="px-5 py-2 flex items-center gap-2 text-sm text-rose-700 bg-rose-50 border-b border-rose-100 dark:text-rose-300 dark:bg-rose-500/10 dark:border-rose-500/20"
+          >
+            <AppIcon name="alert" size="w-4 h-4" />
+            Esta factura superó el plazo de devolución
           </div>
           <div class="divide-y divide-zinc-100 dark:divide-zinc-800">
             <ReturnItemRow
@@ -65,9 +82,10 @@ import { mapState, mapActions } from 'pinia'
 import { useReturnsStore } from '../stores/returns'
 import { useUiStore } from '../stores/ui'
 import { formatMoney } from '../utils/money'
-import { paymentMethodLabel, formatTime } from '../utils/format'
+import { paymentMethodLabel, formatTime, formatDate } from '../utils/format'
 import { CARD } from '../utils/styles'
 import PageLayout from '../layouts/PageLayout.vue'
+import AppIcon from '../components/base/AppIcon.vue'
 import InvoiceSearch from '../components/returns/InvoiceSearch.vue'
 import ReturnItemRow from '../components/returns/ReturnItemRow.vue'
 import ReturnDetailsForm from '../components/returns/ReturnDetailsForm.vue'
@@ -75,12 +93,20 @@ import ReturnSummary from '../components/returns/ReturnSummary.vue'
 
 export default {
   name: 'ReturnsView',
-  components: { PageLayout, InvoiceSearch, ReturnItemRow, ReturnDetailsForm, ReturnSummary },
+  components: { PageLayout, AppIcon, InvoiceSearch, ReturnItemRow, ReturnDetailsForm, ReturnSummary },
   data() {
     return { card: CARD }
   },
   computed: {
-    ...mapState(useReturnsStore, ['invoice', 'quantityBySaleItemId', 'query', 'notFound', 'list']),
+    ...mapState(useReturnsStore, [
+      'invoice',
+      'quantityBySaleItemId',
+      'query',
+      'notFound',
+      'list',
+      'returnWindowDays',
+      'isInvoiceReturnable',
+    ]),
     newestReturns() {
       return [...this.list].reverse()
     },
@@ -98,6 +124,7 @@ export default {
     money: formatMoney,
     methodLabel: paymentMethodLabel,
     time: formatTime,
+    date: formatDate,
   },
 }
 </script>

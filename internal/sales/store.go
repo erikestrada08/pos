@@ -17,10 +17,12 @@ const (
 		SELECT COALESCE(MAX(id), 0) + 1
 		FROM sale`
 
-	insertSale = `
+	insertSaleIntoOpenShift = `
 		INSERT INTO sale (id, invoice_number, shift_id, user_id, created_at, payment_method, total, cash_amount, card_amount,
 			transfer_amount, change_given, transfer_platform, payment_reference, customer_name)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?)`
+		SELECT ?, ?, shift.id, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?
+		FROM shift
+		WHERE shift.id = ? AND shift.status = 'open'`
 
 	insertSaleItems = `
 		INSERT INTO sale_item (sale_id, product_id, product_name, unit_price, quantity)
@@ -45,7 +47,7 @@ const (
 		WHERE invoice_number = ?`
 
 	selectSaleItemColumns = `
-		SELECT sale_item.id, sale_item.sale_id, sale.invoice_number, sale_item.product_id, sale_item.product_name,
+		SELECT sale_item.id, sale_item.sale_id, sale.invoice_number, sale.created_at, sale_item.product_id, sale_item.product_name,
 			sale_item.unit_price, sale_item.quantity
 		FROM sale_item
 		JOIN sale ON sale.id = sale_item.sale_id`
@@ -53,6 +55,11 @@ const (
 	selectSaleItemsBySaleID = selectSaleItemColumns + `
 		WHERE sale_item.sale_id = ?
 		ORDER BY sale_item.id`
+
+	selectInvoiceNumbersBySaleIDs = `
+		SELECT id, invoice_number
+		FROM sale
+		WHERE id IN (%s)`
 
 	selectSaleItemsByIDs = selectSaleItemColumns + `
 		WHERE sale_item.id IN (%s)
@@ -106,11 +113,25 @@ func insertSaleWithin(ctx context.Context, transaction *sql.Tx, sale Sale) (Sale
 }
 
 func insertSaleHeader(ctx context.Context, transaction *sql.Tx, sale Sale) error {
-	_, err := transaction.ExecContext(ctx, insertSale,
-		sale.ID, sale.InvoiceNumber, sale.ShiftID, sale.UserID, sale.CreatedAt, sale.PaymentMethod, sale.Total,
+	result, err := transaction.ExecContext(ctx, insertSaleIntoOpenShift,
+		sale.ID, sale.InvoiceNumber, sale.UserID, sale.CreatedAt, sale.PaymentMethod, sale.Total,
 		sale.Payments.Cash, sale.Payments.Card, sale.Payments.Transfer, sale.ChangeGiven,
-		sale.TransferPlatform, sale.PaymentReference, sale.CustomerName)
-	return wrapError("insert sale", err)
+		sale.TransferPlatform, sale.PaymentReference, sale.CustomerName, sale.ShiftID)
+	if err != nil {
+		return fmt.Errorf("insert sale: %w", err)
+	}
+	return ensureShiftWasOpen(result)
+}
+
+func ensureShiftWasOpen(result sql.Result) error {
+	insertedSales, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count inserted sales: %w", err)
+	}
+	if insertedSales == 0 {
+		return shifts.ErrRegisterClosed
+	}
+	return nil
 }
 
 func insertSaleItemsOf(ctx context.Context, transaction *sql.Tx, sale Sale) error {
@@ -127,9 +148,9 @@ func saleItemArguments(sale Sale) []any {
 	return arguments
 }
 
-func (store *Store) FindSalesTotalsByShiftID(ctx context.Context, shiftID shifts.ShiftID) (shifts.SalesTotals, error) {
+func (store *Store) FindSalesTotalsByShiftID(ctx context.Context, querier database.Querier, shiftID shifts.ShiftID) (shifts.SalesTotals, error) {
 	var totals shifts.SalesTotals
-	err := store.database.QueryRowContext(ctx, selectSalesTotalsByShiftID, shiftID).
+	err := querier.QueryRowContext(ctx, selectSalesTotalsByShiftID, shiftID).
 		Scan(&totals.Tickets, &totals.Sales, &totals.Cash, &totals.Card, &totals.Transfer)
 	return totals, wrapError("find sales totals", err)
 }
@@ -196,11 +217,37 @@ func scanSales(rows *sql.Rows) ([]Sale, error) {
 	return sales, rows.Err()
 }
 
+func (store *Store) FindInvoiceNumbersBySaleIDs(ctx context.Context, saleIDs []SaleID) (map[SaleID]string, error) {
+	if len(saleIDs) == 0 {
+		return map[SaleID]string{}, nil
+	}
+	query := fmt.Sprintf(selectInvoiceNumbersBySaleIDs, database.Placeholders(len(saleIDs)))
+	rows, err := store.database.QueryContext(ctx, query, database.Arguments(saleIDs)...)
+	if err != nil {
+		return nil, fmt.Errorf("find invoice numbers: %w", err)
+	}
+	defer rows.Close()
+	return scanInvoiceNumbers(rows)
+}
+
+func scanInvoiceNumbers(rows *sql.Rows) (map[SaleID]string, error) {
+	invoiceNumberBySaleID := map[SaleID]string{}
+	for rows.Next() {
+		var saleID SaleID
+		var invoiceNumber string
+		if err := rows.Scan(&saleID, &invoiceNumber); err != nil {
+			return nil, fmt.Errorf("scan invoice number: %w", err)
+		}
+		invoiceNumberBySaleID[saleID] = invoiceNumber
+	}
+	return invoiceNumberBySaleID, rows.Err()
+}
+
 func scanSaleItems(rows *sql.Rows) ([]SaleItem, error) {
 	items := []SaleItem{}
 	for rows.Next() {
 		var item SaleItem
-		err := rows.Scan(&item.ID, &item.SaleID, &item.InvoiceNumber, &item.ProductID, &item.ProductName, &item.UnitPrice, &item.Quantity)
+		err := rows.Scan(&item.ID, &item.SaleID, &item.InvoiceNumber, &item.SaleCreatedAt, &item.ProductID, &item.ProductName, &item.UnitPrice, &item.Quantity)
 		if err != nil {
 			return nil, fmt.Errorf("scan sale item: %w", err)
 		}

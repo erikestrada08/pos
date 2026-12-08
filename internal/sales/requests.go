@@ -3,8 +3,15 @@ package sales
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"pos/internal/catalog"
+	"pos/internal/domain"
+)
+
+const (
+	maxSaleLines       = 200
+	maxReferenceLength = 64
 )
 
 type SaleItemRequest struct {
@@ -22,7 +29,7 @@ type StoreSaleRequest struct {
 	Items            []SaleItemRequest `json:"items"`
 	PaymentMethod    string            `json:"paymentMethod"`
 	Payments         PaymentsRequest   `json:"payments"`
-	ChangeGiven      int64             `json:"changeGiven"`
+	CashReceived     int64             `json:"cashReceived"`
 	PaymentReference string            `json:"paymentReference"`
 	TransferPlatform string            `json:"transferPlatform"`
 }
@@ -43,11 +50,30 @@ func (request StoreSaleRequest) validate() error {
 }
 
 func (request StoreSaleRequest) validateItems() error {
+	if err := request.validateLineCount(); err != nil {
+		return err
+	}
+	for _, item := range request.Items {
+		if item.ProductID <= 0 || !domain.IsValidQuantity(item.Quantity) {
+			return ErrSaleItemInvalid
+		}
+	}
+	return request.mergedItems().validateQuantities()
+}
+
+func (request StoreSaleRequest) validateLineCount() error {
 	if len(request.Items) == 0 {
 		return ErrSaleEmpty
 	}
-	for _, item := range request.Items {
-		if item.ProductID <= 0 || item.Quantity <= 0 {
+	if len(request.Items) > maxSaleLines {
+		return ErrSaleItemInvalid
+	}
+	return nil
+}
+
+func (merged mergedSaleItems) validateQuantities() error {
+	for _, quantity := range merged.quantityByProductID {
+		if !domain.IsValidQuantity(quantity) {
 			return ErrSaleItemInvalid
 		}
 	}
@@ -58,18 +84,32 @@ func (request StoreSaleRequest) validatePaymentMethod() error {
 	if !slices.Contains(paymentMethods, request.PaymentMethod) {
 		return ErrSalePaymentMethodInvalid
 	}
-	if request.PaymentMethod == paymentMethodTransfer && !slices.Contains(transferPlatforms, request.TransferPlatform) {
+	if request.requiresTransferPlatform() && !slices.Contains(transferPlatforms, request.TransferPlatform) {
 		return ErrSaleTransferPlatformInvalid
 	}
 	return nil
 }
 
+func (request StoreSaleRequest) requiresTransferPlatform() bool {
+	return request.PaymentMethod == paymentMethodTransfer || request.Payments.Transfer > 0
+}
+
 func (request StoreSaleRequest) validateAmounts() error {
-	if request.payments().hasNegativeAmount() || request.ChangeGiven < 0 {
+	if request.payments().hasNegativeAmount() || request.CashReceived < 0 {
 		return ErrSalePaymentInvalid
 	}
-	if !request.usesOnlyItsPaymentMethod() || !request.givesChangeOnlyWithCash() {
+	if !request.payments().isWithinLimits() || !domain.IsValidMoneyAmount(request.CashReceived) {
+		return domain.ErrAmountOutOfRange
+	}
+	return request.validatePaymentDetails()
+}
+
+func (request StoreSaleRequest) validatePaymentDetails() error {
+	if !request.usesOnlyItsPaymentMethod() || !request.receivesCashOnlyWhenAllowed() {
 		return ErrSalePaymentInvalid
+	}
+	if utf8.RuneCountInString(request.trimmedReference()) > maxReferenceLength {
+		return ErrSalePaymentReferenceTooLong
 	}
 	return nil
 }
@@ -86,8 +126,15 @@ func (request StoreSaleRequest) usesOnlyItsPaymentMethod() bool {
 	return true
 }
 
-func (request StoreSaleRequest) givesChangeOnlyWithCash() bool {
-	return request.ChangeGiven == 0 || slices.Contains(paymentMethodsThatGiveChange, request.PaymentMethod)
+func (request StoreSaleRequest) receivesCashOnlyWhenAllowed() bool {
+	if !slices.Contains(paymentMethodsThatGiveChange, request.PaymentMethod) {
+		return request.CashReceived == 0
+	}
+	return request.CashReceived >= request.Payments.Cash
+}
+
+func (request StoreSaleRequest) changeGiven() int64 {
+	return request.CashReceived - request.Payments.Cash
 }
 
 func (request StoreSaleRequest) payments() Payments {
@@ -98,8 +145,8 @@ func (request StoreSaleRequest) trimmedReference() string {
 	return strings.TrimSpace(request.PaymentReference)
 }
 
-func (request StoreSaleRequest) transferPlatformForMethod() string {
-	if request.PaymentMethod != paymentMethodTransfer {
+func (request StoreSaleRequest) transferPlatformForPayments() string {
+	if !request.requiresTransferPlatform() {
 		return ""
 	}
 	return request.TransferPlatform

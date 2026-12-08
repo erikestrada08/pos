@@ -3,9 +3,14 @@ package shifts
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"pos/internal/domain"
 )
 
 var denominations = []int64{100000, 50000, 20000, 10000, 5000, 2000, 1000}
+
+const maxNoteLength = 280
 
 type OpenShiftRequest struct {
 	RegisterID   RegisterID `json:"registerId"`
@@ -20,8 +25,11 @@ type CloseShiftRequest struct {
 }
 
 func (request OpenShiftRequest) validate() error {
-	if request.OpeningFloat < 0 {
+	if !domain.IsValidMoneyAmount(request.OpeningFloat) {
 		return ErrShiftOpeningFloatInvalid
+	}
+	if utf8.RuneCountInString(request.trimmedNote()) > maxNoteLength {
+		return ErrShiftOpeningNoteTooLong
 	}
 	return nil
 }
@@ -31,15 +39,19 @@ func (request OpenShiftRequest) trimmedNote() string {
 }
 
 func (request CloseShiftRequest) validate() error {
-	if request.CoinsCounted < 0 || request.NextFloat < 0 {
+	if !domain.IsValidMoneyAmount(request.CoinsCounted) || !domain.IsValidMoneyAmount(request.NextFloat) {
 		return ErrShiftCashCountInvalid
 	}
 	for denomination, quantity := range request.QuantityByDenomination {
-		if quantity < 0 || !slices.Contains(denominations, denomination) {
+		if !isValidCountedQuantity(quantity) || !slices.Contains(denominations, denomination) {
 			return ErrShiftCashCountInvalid
 		}
 	}
 	return nil
+}
+
+func isValidCountedQuantity(quantity int64) bool {
+	return quantity == 0 || domain.IsValidQuantity(quantity)
 }
 
 func (request CloseShiftRequest) cashCountLines() []CashCountLine {
@@ -50,10 +62,21 @@ func (request CloseShiftRequest) cashCountLines() []CashCountLine {
 	return lines
 }
 
-func (request CloseShiftRequest) cashCounted() int64 {
+func (request CloseShiftRequest) cashCounted() (int64, error) {
 	cashCounted := request.CoinsCounted
 	for _, line := range request.cashCountLines() {
-		cashCounted += line.Denomination * line.Quantity
+		var err error
+		if cashCounted, err = addLineValueOf(line, cashCounted); err != nil {
+			return 0, err
+		}
 	}
-	return cashCounted
+	return cashCounted, nil
+}
+
+func addLineValueOf(line CashCountLine, cashCounted int64) (int64, error) {
+	lineValue, err := domain.MultiplyMoney(line.Denomination, line.Quantity)
+	if err != nil {
+		return 0, err
+	}
+	return domain.AddMoney(cashCounted, lineValue)
 }

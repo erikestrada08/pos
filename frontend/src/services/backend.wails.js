@@ -18,6 +18,7 @@ import * as SaleService from '../../wailsjs/go/sales/SaleService'
 import * as CashMovementCategoryService from '../../wailsjs/go/cashmovements/CashMovementCategoryService'
 import * as CashMovementService from '../../wailsjs/go/cashmovements/CashMovementService'
 import * as ReturnReasonService from '../../wailsjs/go/returns/ReturnReasonService'
+import * as ReturnPolicyService from '../../wailsjs/go/returns/ReturnPolicyService'
 import * as InvoiceService from '../../wailsjs/go/returns/InvoiceService'
 import * as SaleReturnService from '../../wailsjs/go/returns/SaleReturnService'
 
@@ -126,13 +127,13 @@ export function listTransferPlatforms() {
   return call(TransferPlatformService.Index())
 }
 
-export function createSale({ items, paymentMethod, payments, changeGiven = 0, paymentReference = '', transferPlatform = '' }) {
+export function createSale({ items, paymentMethod, payments, cashReceived = 0, paymentReference = '', transferPlatform = '' }) {
   return call(
     SaleService.Store({
       items: items.map((item) => ({ productId: item.productId, quantity: item.quantity })),
       paymentMethod,
       payments: { cash: payments.cash || 0, card: payments.card || 0, transfer: payments.transfer || 0 },
-      changeGiven,
+      cashReceived,
       paymentReference,
       transferPlatform,
     }),
@@ -158,6 +159,10 @@ export function createCashMovement({ categoryId, amount, note }) {
 // ---------------------------------------------------------------------------
 // Sale returns
 // ---------------------------------------------------------------------------
+
+export function getReturnPolicy() {
+  return call(ReturnPolicyService.Show())
+}
 
 export function listReturnReasons() {
   return call(ReturnReasonService.Index())

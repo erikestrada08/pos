@@ -2,9 +2,11 @@ package returns
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 
+	"pos/internal/database"
 	"pos/internal/domain"
 	"pos/internal/sales"
 	"pos/internal/shifts"
@@ -14,18 +16,24 @@ type SaleFinder interface {
 	FindRecent(ctx context.Context, limit int) ([]sales.Sale, error)
 	FindByInvoiceNumber(ctx context.Context, invoiceNumber string) (*sales.Sale, error)
 	FindItemsByIDs(ctx context.Context, saleItemIDs []sales.SaleItemID) ([]sales.SaleItem, error)
-	FindInvoiceNumbersBySaleItemIDs(ctx context.Context, saleItemIDs []sales.SaleItemID) (map[sales.SaleItemID]string, error)
+	FindInvoiceNumbersBySaleIDs(ctx context.Context, saleIDs []sales.SaleID) (map[sales.SaleID]string, error)
 }
 
 type OpenShiftFinder interface {
 	FindOpenShift(ctx context.Context) (shifts.Shift, error)
 }
 
+type ExpectedCashFinder interface {
+	FindOpenShiftWithExpectedCash(ctx context.Context, querier database.Querier) (shifts.Shift, int64, error)
+}
+
 type ActingUserFinder interface {
-	FindActingUserID(ctx context.Context) (domain.UserID, error)
+	FindActingUserWith(ctx context.Context, permission domain.PermissionCode) (domain.UserID, error)
 }
 
 type ReturnReasonService struct{}
+
+type ReturnPolicyService struct{}
 
 type InvoiceService struct {
 	ctx   context.Context
@@ -34,11 +42,12 @@ type InvoiceService struct {
 }
 
 type SaleReturnService struct {
-	ctx         context.Context
-	store       *Store
-	sales       SaleFinder
-	openShifts  OpenShiftFinder
-	actingUsers ActingUserFinder
+	ctx          context.Context
+	store        *Store
+	sales        SaleFinder
+	openShifts   OpenShiftFinder
+	expectedCash ExpectedCashFinder
+	actingUsers  ActingUserFinder
 }
 
 func NewReturnReasonService() *ReturnReasonService {
@@ -47,6 +56,14 @@ func NewReturnReasonService() *ReturnReasonService {
 
 func (service *ReturnReasonService) Index() []string {
 	return slices.Clone(returnReasons)
+}
+
+func NewReturnPolicyService() *ReturnPolicyService {
+	return &ReturnPolicyService{}
+}
+
+func (service *ReturnPolicyService) Show() ReturnPolicyResource {
+	return ReturnPolicyResource{WindowDays: returnWindowDays}
 }
 
 func NewInvoiceService(store *Store, sales SaleFinder) *InvoiceService {
@@ -69,7 +86,7 @@ func recentInvoiceLimitFrom(limit int) int {
 	if limit <= 0 {
 		return defaultRecentInvoices
 	}
-	return limit
+	return min(limit, maxRecentInvoices)
 }
 
 func (service *InvoiceService) Show(searchText string) (*InvoiceResource, error) {
@@ -85,7 +102,11 @@ func (service *InvoiceService) withReturnedQuantities(ctx context.Context, sale 
 	if err != nil {
 		return nil, err
 	}
-	invoice := toInvoiceResource(sale, returnedQuantityBySaleItemID)
+	returnDeadline, err := returnDeadlineOf(sale.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	invoice := toInvoiceResource(sale, returnedQuantityBySaleItemID, returnDeadline)
 	return &invoice, nil
 }
 
@@ -97,8 +118,8 @@ func saleItemIDsOf(items []sales.SaleItem) []sales.SaleItemID {
 	return saleItemIDs
 }
 
-func NewSaleReturnService(store *Store, sales SaleFinder, openShifts OpenShiftFinder, actingUsers ActingUserFinder) *SaleReturnService {
-	return &SaleReturnService{store: store, sales: sales, openShifts: openShifts, actingUsers: actingUsers}
+func NewSaleReturnService(store *Store, sales SaleFinder, openShifts OpenShiftFinder, expectedCash ExpectedCashFinder, actingUsers ActingUserFinder) *SaleReturnService {
+	return &SaleReturnService{store: store, sales: sales, openShifts: openShifts, expectedCash: expectedCash, actingUsers: actingUsers}
 }
 
 func (service *SaleReturnService) SetContext(ctx context.Context) {
@@ -121,41 +142,42 @@ func (service *SaleReturnService) listSaleReturnsOf(ctx context.Context, shiftID
 	if err != nil {
 		return nil, err
 	}
-	invoiceNumberBySaleItemID, err := service.sales.FindInvoiceNumbersBySaleItemIDs(ctx, firstSaleItemIDsOf(saleReturns))
+	invoiceNumberBySaleID, err := service.sales.FindInvoiceNumbersBySaleIDs(ctx, saleIDsOf(saleReturns))
 	if err != nil {
 		return nil, err
 	}
-	return toSaleReturnResources(withInvoiceNumbers(saleReturns, invoiceNumberBySaleItemID)), nil
+	return toSaleReturnResources(withInvoiceNumbers(saleReturns, invoiceNumberBySaleID)), nil
 }
 
-func firstSaleItemIDsOf(saleReturns []SaleReturn) []sales.SaleItemID {
-	saleItemIDs := make([]sales.SaleItemID, 0, len(saleReturns))
+func saleIDsOf(saleReturns []SaleReturn) []sales.SaleID {
+	saleIDs := make([]sales.SaleID, 0, len(saleReturns))
 	for _, saleReturn := range saleReturns {
-		saleItemIDs = append(saleItemIDs, saleReturn.firstSaleItemID)
+		saleIDs = append(saleIDs, saleReturn.SaleID)
 	}
-	return saleItemIDs
+	return saleIDs
 }
 
-func withInvoiceNumbers(saleReturns []SaleReturn, invoiceNumberBySaleItemID map[sales.SaleItemID]string) []SaleReturn {
+func withInvoiceNumbers(saleReturns []SaleReturn, invoiceNumberBySaleID map[sales.SaleID]string) []SaleReturn {
 	for position, saleReturn := range saleReturns {
-		saleReturns[position].InvoiceNumber = invoiceNumberBySaleItemID[saleReturn.firstSaleItemID]
+		saleReturns[position].InvoiceNumber = invoiceNumberBySaleID[saleReturn.SaleID]
 	}
 	return saleReturns
 }
 
 func (service *SaleReturnService) Store(request StoreSaleReturnRequest) (SaleReturnResource, error) {
-	if err := request.validate(); err != nil {
-		return SaleReturnResource{}, err
-	}
 	saleReturn, err := service.buildSaleReturn(service.ctx, request)
 	if err != nil {
 		return SaleReturnResource{}, err
 	}
-	return service.recordSaleReturn(service.ctx, saleReturn)
+	storedSaleReturn, err := service.recordWithinCashLimit(service.ctx, saleReturn)
+	if err != nil {
+		return SaleReturnResource{}, err
+	}
+	return toSaleReturnResource(storedSaleReturn), nil
 }
 
 func (service *SaleReturnService) buildSaleReturn(ctx context.Context, request StoreSaleReturnRequest) (SaleReturn, error) {
-	attribution, err := service.findAttribution(ctx)
+	actingUserID, err := service.findSaleReturnAuthor(ctx, request)
 	if err != nil {
 		return SaleReturn{}, err
 	}
@@ -164,16 +186,15 @@ func (service *SaleReturnService) buildSaleReturn(ctx context.Context, request S
 	if err != nil {
 		return SaleReturn{}, err
 	}
-	return buildSaleReturnFrom(request, attribution, merged, returnable)
+	return buildSaleReturnFrom(request, actingUserID, merged, returnable)
 }
 
-func (service *SaleReturnService) findAttribution(ctx context.Context) (saleReturnAttribution, error) {
-	actingUserID, err := service.actingUsers.FindActingUserID(ctx)
+func (service *SaleReturnService) findSaleReturnAuthor(ctx context.Context, request StoreSaleReturnRequest) (domain.UserID, error) {
+	actingUserID, err := service.actingUsers.FindActingUserWith(ctx, domain.PermissionSaleReturnManage)
 	if err != nil {
-		return saleReturnAttribution{}, err
+		return 0, err
 	}
-	openShift, err := service.openShifts.FindOpenShift(ctx)
-	return saleReturnAttribution{shiftID: openShift.ID, userID: actingUserID}, err
+	return actingUserID, request.validate()
 }
 
 func (service *SaleReturnService) findReturnableItems(ctx context.Context, saleItemIDs []sales.SaleItemID) (returnableItems, error) {
@@ -193,29 +214,50 @@ func groupSoldItemsByID(soldItems []sales.SaleItem) map[sales.SaleItemID]sales.S
 	return soldItemByID
 }
 
-func buildSaleReturnFrom(request StoreSaleReturnRequest, attribution saleReturnAttribution, merged mergedReturnItems, returnable returnableItems) (SaleReturn, error) {
+func buildSaleReturnFrom(request StoreSaleReturnRequest, actingUserID domain.UserID, merged mergedReturnItems, returnable returnableItems) (SaleReturn, error) {
 	items, err := returnable.buildItems(merged)
 	if err != nil {
 		return SaleReturn{}, err
 	}
-	invoiceNumber, err := returnable.singleInvoiceNumber(merged.saleItemIDs)
+	soldItem, err := returnable.findSingleSale(merged.saleItemIDs)
+	if err != nil {
+		return SaleReturn{}, err
+	}
+	total, err := totalOf(items)
 	return SaleReturn{
-		ShiftID:       attribution.shiftID,
-		UserID:        attribution.userID,
+		SaleID:        soldItem.SaleID,
+		UserID:        actingUserID,
 		CreatedAt:     domain.CurrentTimestamp(),
-		InvoiceNumber: invoiceNumber,
+		InvoiceNumber: soldItem.InvoiceNumber,
 		Reason:        request.Reason,
 		ItemCondition: request.ItemCondition,
 		RefundMethod:  request.RefundMethod,
-		Total:         totalOf(items),
+		Total:         total,
 		Items:         items,
 	}, err
 }
 
-func (service *SaleReturnService) recordSaleReturn(ctx context.Context, saleReturn SaleReturn) (SaleReturnResource, error) {
-	storedSaleReturn, err := service.store.Insert(ctx, saleReturn)
+func (service *SaleReturnService) recordWithinCashLimit(ctx context.Context, saleReturn SaleReturn) (SaleReturn, error) {
+	transaction, err := service.store.Begin(ctx)
 	if err != nil {
-		return SaleReturnResource{}, err
+		return SaleReturn{}, err
 	}
-	return toSaleReturnResource(storedSaleReturn), nil
+	defer transaction.Rollback()
+	storedSaleReturn, err := service.insertWithinCashLimit(ctx, transaction, saleReturn)
+	if err != nil {
+		return SaleReturn{}, err
+	}
+	return storedSaleReturn, transaction.Commit()
+}
+
+func (service *SaleReturnService) insertWithinCashLimit(ctx context.Context, transaction *sql.Tx, saleReturn SaleReturn) (SaleReturn, error) {
+	openShift, expectedCash, err := service.expectedCash.FindOpenShiftWithExpectedCash(ctx, transaction)
+	if err != nil {
+		return SaleReturn{}, err
+	}
+	if saleReturn.exceedsCash(expectedCash) {
+		return SaleReturn{}, ErrSaleReturnExceedsCash
+	}
+	saleReturn.ShiftID = openShift.ID
+	return service.store.Insert(ctx, transaction, saleReturn)
 }

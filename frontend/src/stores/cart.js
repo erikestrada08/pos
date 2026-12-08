@@ -64,7 +64,8 @@ export const useCartStore = defineStore('cart', {
 
     /**
      * Records the sale and leaves the cart ready for the next one.
-     * payment: { paymentMethod, payments: { cash, card, transfer }, changeGiven, paymentReference, transferPlatform }
+     * payment: { paymentMethod, payments: { cash, card, transfer }, cashReceived, paymentReference, transferPlatform }
+     * The backend computes the change from cashReceived and returns it as changeGiven.
      */
     async checkout(payment) {
       const createdSale = await createSale({

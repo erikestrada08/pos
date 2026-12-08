@@ -11,12 +11,27 @@ export function formatTime(timestamp) {
   return String(moment.getHours()).padStart(2, '0') + ':' + String(moment.getMinutes()).padStart(2, '0')
 }
 
+/** ISO timestamp -> "31/12/2026" (local date) */
+export function formatDate(timestamp) {
+  const moment = new Date(timestamp)
+  const day = String(moment.getDate()).padStart(2, '0')
+  const month = String(moment.getMonth() + 1).padStart(2, '0')
+  return `${day}/${month}/${moment.getFullYear()}`
+}
+
+/** ("1000000001", 4, "•") -> "••••••0001"; texts no longer than the tail are shown whole. */
+export function maskAllButLast(text, visibleTailLength, maskCharacter) {
+  const hiddenLength = Math.max(0, text.length - visibleTailLength)
+  return maskCharacter.repeat(hiddenLength) + text.slice(hiddenLength)
+}
+
 /** UI labels for the payment and refund methods the backend uses. */
 export const PAYMENT_METHOD_LABELS = {
   cash: 'Efectivo',
   card: 'Datáfono',
   transfer: 'Transferencia',
   mixed: 'Mixto',
+  exchange: 'Reposición',
 }
 
 export function paymentMethodLabel(paymentMethod) {

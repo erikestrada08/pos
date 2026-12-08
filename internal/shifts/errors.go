@@ -23,6 +23,10 @@ var (
 		Code:    "SHIFT_OPENING_FLOAT_INVALID",
 		Message: "Base inválida",
 	}
+	ErrShiftOpeningNoteTooLong = domain.DomainError{
+		Code:    "SHIFT_OPENING_NOTE_TOO_LONG",
+		Message: "La nota no puede pasar de 280 caracteres",
+	}
 	ErrShiftCashCountInvalid = domain.DomainError{
 		Code:    "SHIFT_CASH_COUNT_INVALID",
 		Message: "El conteo de caja no es válido",

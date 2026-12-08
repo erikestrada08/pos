@@ -4,6 +4,7 @@ import {
   listRecentInvoices,
   listSaleReturns,
   listReturnReasons,
+  getReturnPolicy,
   createSaleReturn,
 } from '../services/backend'
 
@@ -20,10 +21,12 @@ export const useReturnsStore = defineStore('returns', {
     list: [], // returns of the shift
     recentInvoices: [], // [{ invoiceNumber, createdAt }]
     reasons: [],
+    returnWindowDays: null, // days after the sale when a return is still accepted (from the backend)
   }),
 
   getters: {
     notFound: (state) => Boolean(state.query) && !state.invoice,
+    isInvoiceReturnable: (state) => Boolean(state.invoice?.isReturnable),
     selectedUnits: (state) => Object.values(state.quantityBySaleItemId).reduce((sum, quantity) => sum + quantity, 0),
     totalToRefund(state) {
       if (!state.invoice) return 0
@@ -36,14 +39,16 @@ export const useReturnsStore = defineStore('returns', {
 
   actions: {
     async load() {
-      const [recentInvoices, list, reasons] = await Promise.all([
+      const [recentInvoices, list, reasons, policy] = await Promise.all([
         listRecentInvoices(RECENT_INVOICES_LIMIT),
         listSaleReturns(),
         listReturnReasons(),
+        getReturnPolicy(),
       ])
       this.recentInvoices = recentInvoices
       this.list = list
       this.reasons = reasons
+      this.returnWindowDays = policy.windowDays
       if (!this.details.reason) this.details.reason = reasons[0] || ''
     },
 
@@ -56,6 +61,7 @@ export const useReturnsStore = defineStore('returns', {
     },
 
     toggleItem(saleItem) {
+      if (!this.isInvoiceReturnable) return
       const currentQuantity = this.quantityBySaleItemId[saleItem.id] || 0
       const availableQuantity = saleItem.quantity - saleItem.returnedQuantity
       this.quantityBySaleItemId = {
@@ -65,6 +71,7 @@ export const useReturnsStore = defineStore('returns', {
     },
 
     setQuantity(saleItem, quantity) {
+      if (!this.isInvoiceReturnable) return
       const availableQuantity = saleItem.quantity - saleItem.returnedQuantity
       const boundedQuantity = Math.max(0, Math.min(availableQuantity, quantity))
       this.quantityBySaleItemId = { ...this.quantityBySaleItemId, [saleItem.id]: boundedQuantity }

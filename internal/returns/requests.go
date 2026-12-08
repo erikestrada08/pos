@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"pos/internal/domain"
 	"pos/internal/sales"
 )
 
@@ -40,7 +41,7 @@ func (request StoreSaleReturnRequest) validateItems() error {
 		return ErrSaleReturnEmpty
 	}
 	for _, item := range request.Items {
-		if item.SaleItemID <= 0 || item.Quantity <= 0 {
+		if item.SaleItemID <= 0 || !domain.IsValidQuantity(item.Quantity) {
 			return ErrSaleReturnQuantityInvalid
 		}
 	}

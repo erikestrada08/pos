@@ -84,7 +84,7 @@ func openAuth(t *testing.T, extraStatements ...string) authFixture {
 	clock := &fakeClock{now: time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)}
 	activeSession := NewActiveSession(clock)
 	store := NewStore(testDatabase)
-	service := NewSessionService(store, activeSession)
+	service := NewSessionService(store, activeSession, NewLoginThrottle(clock))
 	service.SetContext(context.Background())
 	return authFixture{store: store, clock: clock, activeSession: activeSession, service: service, reader: NewActingUserReader(activeSession)}
 }
@@ -105,12 +105,17 @@ func TestStoreSessionRequestValidation(t *testing.T) {
 	}{
 		{StoreSessionRequest{DocumentNumber: "", Pin: "1234"}, ErrDocumentRequired},
 		{StoreSessionRequest{DocumentNumber: "   ", Pin: "1234"}, ErrDocumentRequired},
-		{StoreSessionRequest{DocumentNumber: "1", Pin: "123"}, ErrPinInvalidFormat},
-		{StoreSessionRequest{DocumentNumber: "1", Pin: "12345"}, ErrPinInvalidFormat},
-		{StoreSessionRequest{DocumentNumber: "1", Pin: "12a4"}, ErrPinInvalidFormat},
-		{StoreSessionRequest{DocumentNumber: "1", Pin: "١٢٣٤"}, ErrPinInvalidFormat},
-		{StoreSessionRequest{DocumentNumber: "1", Pin: "0000"}, nil},
-		{StoreSessionRequest{DocumentNumber: "1", Pin: "9999"}, nil},
+		{StoreSessionRequest{DocumentNumber: "12a45", Pin: "1234"}, ErrDocumentInvalidFormat},
+		{StoreSessionRequest{DocumentNumber: "1234", Pin: "1234"}, ErrDocumentInvalidFormat},
+		{StoreSessionRequest{DocumentNumber: "1234567890123456", Pin: "1234"}, ErrDocumentInvalidFormat},
+		{StoreSessionRequest{DocumentNumber: " 12345 ", Pin: "1234"}, nil},
+		{StoreSessionRequest{DocumentNumber: "123456789012345", Pin: "1234"}, nil},
+		{StoreSessionRequest{DocumentNumber: "10001", Pin: "123"}, ErrPinInvalidFormat},
+		{StoreSessionRequest{DocumentNumber: "10001", Pin: "12345"}, ErrPinInvalidFormat},
+		{StoreSessionRequest{DocumentNumber: "10001", Pin: "12a4"}, ErrPinInvalidFormat},
+		{StoreSessionRequest{DocumentNumber: "10001", Pin: "١٢٣٤"}, ErrPinInvalidFormat},
+		{StoreSessionRequest{DocumentNumber: "10001", Pin: "0000"}, nil},
+		{StoreSessionRequest{DocumentNumber: "10001", Pin: "9999"}, nil},
 	}
 	for _, testCase := range cases {
 		if err := testCase.request.validate(); !errors.Is(err, testCase.expected) {
@@ -210,7 +215,7 @@ func TestLoginRejectsWrongPinAndUnknownInactiveOrDeletedUsersWithTheSameError(t 
 	fixture := openAuth(t)
 	requests := []StoreSessionRequest{
 		{DocumentNumber: activeDocumentNumber, Pin: "9999"},
-		{DocumentNumber: "no-existe", Pin: testPin},
+		{DocumentNumber: "9999999999", Pin: testPin},
 		{DocumentNumber: inactiveDocumentNumber, Pin: testPin},
 		{DocumentNumber: deletedDocumentNumber, Pin: testPin},
 	}
@@ -281,21 +286,35 @@ func TestUpdateRenewsAndDestroyEndsTheSession(t *testing.T) {
 
 func TestActingUserReader(t *testing.T) {
 	fixture := openAuth(t)
-	if _, err := fixture.reader.FindActingUserID(context.Background()); !errors.Is(err, ErrSessionRequired) {
+	if _, err := fixture.reader.FindActingUserWith(context.Background(), domain.PermissionSaleCreate); !errors.Is(err, ErrSessionRequired) {
 		t.Fatalf("without session: got %v", err)
 	}
 	fixture.login(t, activeDocumentNumber)
 	fixture.clock.advance(4 * time.Minute)
-	if userID, err := fixture.reader.FindActingUserID(context.Background()); err != nil || userID != domain.UserID(101) {
+	if userID, err := fixture.reader.FindActingUserWith(context.Background(), domain.PermissionSaleCreate); err != nil || userID != domain.UserID(101) {
 		t.Fatalf("active session: got %d, %v", userID, err)
 	}
 	fixture.clock.advance(4 * time.Minute)
-	if _, err := fixture.reader.FindActingUserID(context.Background()); err != nil {
+	if _, err := fixture.reader.FindActingUserWith(context.Background(), domain.PermissionSaleReturnManage); err != nil {
 		t.Fatalf("the reader did not renew the activity: %v", err)
 	}
 	fixture.clock.advance(5 * time.Minute)
-	if _, err := fixture.reader.FindActingUserID(context.Background()); !errors.Is(err, ErrSessionRequired) {
+	if _, err := fixture.reader.FindActingUserWith(context.Background(), domain.PermissionSaleCreate); !errors.Is(err, ErrSessionRequired) {
 		t.Fatalf("expired session: got %v", err)
+	}
+}
+
+func TestActingUserReaderRejectsARoleWithoutThePermission(t *testing.T) {
+	fixture := openAuth(t)
+	fixture.login(t, emptyRoleDocument)
+	permissions := []domain.PermissionCode{
+		domain.PermissionSaleCreate, domain.PermissionShiftOpen, domain.PermissionShiftClose,
+		domain.PermissionCashMovementManage, domain.PermissionSaleReturnManage,
+	}
+	for _, permission := range permissions {
+		if _, err := fixture.reader.FindActingUserWith(context.Background(), permission); !errors.Is(err, ErrPermissionDenied) {
+			t.Errorf("%s: got %v, want ErrPermissionDenied", permission, err)
+		}
 	}
 }
 
@@ -328,5 +347,102 @@ func TestSuspendWatcherKeepsTheSessionWhenLockOnSuspendIsOff(t *testing.T) {
 	watcher.checkTick(context.Background())
 	if _, err := fixture.service.Show(); err != nil || len(notifier.reasons) != 0 {
 		t.Fatalf("got %v, notified %v", err, notifier.reasons)
+	}
+}
+
+type recordingPinVerifier struct {
+	comparedHashes []string
+}
+
+func (verifier *recordingPinVerifier) Matches(pinHash string, pin string) bool {
+	verifier.comparedHashes = append(verifier.comparedHashes, pinHash)
+	return BcryptPinVerifier{}.Matches(pinHash, pin)
+}
+
+func (fixture authFixture) failLogins(t *testing.T, documentNumber string, attempts int) {
+	t.Helper()
+	for attempt := 0; attempt < attempts; attempt++ {
+		if _, err := fixture.service.Store(StoreSessionRequest{DocumentNumber: documentNumber, Pin: "9999"}); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("attempt %d: got %v, want ErrInvalidCredentials", attempt+1, err)
+		}
+	}
+}
+
+func TestFifthFailedLoginLocksTheDocument(t *testing.T) {
+	fixture := openAuth(t)
+	fixture.failLogins(t, activeDocumentNumber, maxFailedAttempts)
+	fixture.clock.advance(2 * time.Minute)
+	_, err := fixture.service.Store(StoreSessionRequest{DocumentNumber: activeDocumentNumber, Pin: testPin})
+	if !errors.Is(err, ErrTooManyAttempts) {
+		t.Fatalf("correct pin while locked: got %v, want ErrTooManyAttempts", err)
+	}
+	if _, err := fixture.service.Show(); !errors.Is(err, ErrSessionRequired) {
+		t.Fatalf("a locked login left a session: %v", err)
+	}
+}
+
+func TestLockEndsAfterFiveMinutesAndResetsTheCount(t *testing.T) {
+	fixture := openAuth(t)
+	fixture.failLogins(t, activeDocumentNumber, maxFailedAttempts)
+	fixture.clock.advance(lockoutDuration)
+	fixture.login(t, activeDocumentNumber)
+	fixture.failLogins(t, activeDocumentNumber, maxFailedAttempts-1)
+	fixture.login(t, activeDocumentNumber)
+}
+
+func TestLockOfOneDocumentDoesNotAffectAnother(t *testing.T) {
+	fixture := openAuth(t)
+	fixture.failLogins(t, inactiveDocumentNumber, maxFailedAttempts)
+	fixture.login(t, activeDocumentNumber)
+}
+
+func TestInvalidFormatDoesNotCountAsAFailedAttempt(t *testing.T) {
+	fixture := openAuth(t)
+	for attempt := 0; attempt < maxFailedAttempts; attempt++ {
+		if _, err := fixture.service.Store(StoreSessionRequest{DocumentNumber: activeDocumentNumber, Pin: "12"}); !errors.Is(err, ErrPinInvalidFormat) {
+			t.Fatalf("got %v", err)
+		}
+	}
+	fixture.login(t, activeDocumentNumber)
+}
+
+func TestUnknownDocumentIsComparedAgainstTheDecoyHash(t *testing.T) {
+	fixture := openAuth(t)
+	verifier := &recordingPinVerifier{}
+	fixture.service.pinVerifier = verifier
+	fixture.service.decoyPinHash = "decoy-hash-for-test"
+	if _, err := fixture.service.Store(StoreSessionRequest{DocumentNumber: "9999999999", Pin: testPin}); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := fixture.service.Store(StoreSessionRequest{DocumentNumber: inactiveDocumentNumber, Pin: testPin}); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("got %v", err)
+	}
+	if !slices.Equal(verifier.comparedHashes, []string{"decoy-hash-for-test", "decoy-hash-for-test"}) {
+		t.Fatalf("compared %v, want the decoy hash twice", verifier.comparedHashes)
+	}
+}
+
+func TestDecoyHashHasTheSameCostAsRealHashes(t *testing.T) {
+	cost, err := bcrypt.Cost([]byte(decoyPinHash))
+	if err != nil || cost != bcrypt.DefaultCost {
+		t.Fatalf("decoy cost = %d (%v), want %d", cost, err, bcrypt.DefaultCost)
+	}
+}
+
+func TestSessionEndsAfterTwelveHoursEvenWithActivity(t *testing.T) {
+	fixture := openAuth(t)
+	fixture.login(t, activeDocumentNumber)
+	for elapsed := time.Minute; elapsed < maxSessionDuration; elapsed += time.Minute {
+		fixture.clock.advance(time.Minute)
+		if err := fixture.service.Update(); err != nil {
+			t.Fatalf("session ended after %v with activity every minute: %v", elapsed, err)
+		}
+	}
+	if _, err := fixture.reader.FindActingUserWith(context.Background(), domain.PermissionSaleCreate); err != nil {
+		t.Fatalf("one minute before 12 hours: got %v", err)
+	}
+	fixture.clock.advance(time.Minute)
+	if _, err := fixture.reader.FindActingUserWith(context.Background(), domain.PermissionSaleCreate); !errors.Is(err, ErrSessionRequired) {
+		t.Fatalf("at 12 hours with activity a minute ago: got %v, want ErrSessionRequired", err)
 	}
 }

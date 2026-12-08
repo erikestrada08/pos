@@ -1,6 +1,13 @@
 package cashmovements
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+
+	"pos/internal/domain"
+)
+
+const maxNoteLength = 280
 
 type StoreCashMovementRequest struct {
 	CategoryID CategoryID `json:"categoryId"`
@@ -11,6 +18,12 @@ type StoreCashMovementRequest struct {
 func (request StoreCashMovementRequest) validate() error {
 	if request.Amount <= 0 {
 		return ErrCashMovementAmountInvalid
+	}
+	if !domain.IsValidMoneyAmount(request.Amount) {
+		return domain.ErrAmountOutOfRange
+	}
+	if utf8.RuneCountInString(request.trimmedNote()) > maxNoteLength {
+		return ErrCashMovementNoteTooLong
 	}
 	return nil
 }
