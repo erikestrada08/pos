@@ -30,7 +30,7 @@
 </template>
 
 <script>
-import { mapActions } from 'pinia'
+import { mapActions, mapState } from 'pinia'
 import { useSessionStore } from '../../stores/session'
 import { LABEL } from '../../utils/styles'
 import AppIcon from '../base/AppIcon.vue'
@@ -38,7 +38,10 @@ import BaseButton from '../base/BaseButton.vue'
 import BaseInput from '../base/BaseInput.vue'
 import PinInput from '../base/PinInput.vue'
 
-/** Cédula + PIN. Enter (o completar el PIN) envía; un fallo muestra el error en línea y limpia el PIN. */
+/**
+ * Cédula + PIN. Enter (o completar el PIN) envía; un fallo muestra el error en línea y limpia el PIN.
+ * La última cédula que entró se precarga como sugerencia y el foco va directo al PIN.
+ */
 export default {
   name: 'LoginForm',
   components: { AppIcon, BaseButton, BaseInput, PinInput },
@@ -52,8 +55,14 @@ export default {
       label: LABEL,
     }
   },
+  computed: {
+    ...mapState(useSessionStore, ['lastDocumentNumber']),
+  },
   mounted() {
-    this.$refs.documentNumber.focus()
+    // data() corre antes que los computed: la sugerencia se copia aquí.
+    this.documentNumber = this.lastDocumentNumber || ''
+    if (this.documentNumber) this.$refs.pin.focus()
+    else this.$refs.documentNumber.focus()
   },
   methods: {
     ...mapActions(useSessionStore, ['login']),

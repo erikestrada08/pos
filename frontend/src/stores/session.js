@@ -13,6 +13,16 @@ export const LOCK_REASONS = {
 
 const TOUCH_INTERVAL_MS = 30 * 1000
 const DEFAULT_IDLE_TIMEOUT_MINUTES = 5
+const LAST_DOCUMENT_NUMBER_KEY = 'pos-last-document-number'
+
+/** Última cédula que entró con éxito, para sugerirla en el login. */
+function readLastDocumentNumber() {
+  try {
+    return localStorage.getItem(LAST_DOCUMENT_NUMBER_KEY) || ''
+  } catch {
+    return ''
+  }
+}
 
 // Fuera del state a propósito: cambia seguido y no debe disparar reactividad.
 let lastTouchAt = 0
@@ -29,6 +39,7 @@ export const useSessionStore = defineStore('session', {
     idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
     lockOnSuspend: true,
     lockReason: null, // 'idle' | 'suspend' | 'expired' | 'manual' | null
+    lastDocumentNumber: readLastDocumentNumber(),
   }),
 
   getters: {
@@ -55,6 +66,16 @@ export const useSessionStore = defineStore('session', {
     async login({ documentNumber, pin }) {
       const session = await login({ documentNumber, pin })
       this.applySession(session)
+      this.rememberDocumentNumber(documentNumber)
+    },
+
+    rememberDocumentNumber(documentNumber) {
+      this.lastDocumentNumber = documentNumber
+      try {
+        localStorage.setItem(LAST_DOCUMENT_NUMBER_KEY, documentNumber)
+      } catch {
+        // almacenamiento no disponible: la sugerencia solo dura esta ejecución
+      }
     },
 
     /** Al arrancar o recargar el frontend: retoma la sesión del backend si sigue vigente. */
